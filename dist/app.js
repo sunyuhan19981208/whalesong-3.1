@@ -7,17 +7,28 @@ function readSave(){
   let old={};
   try{old=JSON.parse(localStorage.getItem(SAVEKEY))||{}}catch{}
   const validParty=Array.isArray(old.party)&&old.party.length===4&&new Set(old.party).size===4&&old.party.every(id=>byId(id));
-  return {party:validParty?old.party:DEFAULT_PARTY.slice(),cleared:Math.min(3,Math.max(0,parseInt(old.cleared,10)||0)),
+  const weapons={};
+  for(const h of HEROES)if(old.weapons?.[h.id]==='signature')weapons[h.id]='signature';
+  return {weapons,party:validParty?old.party:DEFAULT_PARTY.slice(),cleared:Math.min(3,Math.max(0,parseInt(old.cleared,10)||0)),
     discoveries:Array.isArray(old.discoveries)?[...new Set(old.discoveries.filter(v=>typeof v==='string'&&/^[0-2]-(?:[0-4]|chest)$/.test(v)))]:[],sound:old.sound===true,graphics:["auto","high","fast"].includes(old.graphics)?old.graphics:"auto",lowFX:old.lowFX===true,run:old.run&&[0,1,2].includes(old.run.stage)?old.run:null};
 }
 const save=readSave();
+function weaponFor(id){return save.weapons[id]==='signature'?'signature':'sword'}
+function usesMeleeWeapon(id){return weaponFor(id)==='sword'||['gpt','grok','qwen'].includes(id)}
+function weaponName(h){return weaponFor(h.id)==='sword'?'潮纹长剑':h.weapon}
+function weaponPicker(h){
+  const options=[['sword','潮纹长剑'],['signature',h.weapon]];
+  return '<fieldset class="weapon-picker"><legend>出战武器</legend>'+options.map(([id,label])=>
+    '<button type="button" data-weapon="'+id+'" aria-pressed="'+(weaponFor(h.id)===id)+'">'+label+'</button>'
+  ).join('')+'</fieldset>';
+}
 function teamLevel(){return 1+Math.floor(save.discoveries.length/3)}
 function awardDiscovery(stage,key){
   const id=stage+'-'+key;if(save.discoveries.includes(id))return false;
   save.discoveries.push(id);persist();return true;
 }
 function persist(){try{localStorage.setItem(SAVEKEY,JSON.stringify(save))}catch{}}
-let currentView='home',chosen=null,original=false,ambientTimer=0,audioCtx=null,noticeTimer=0;
+let currentView='home',chosen=null,original=false,audioCtx=null,noticeTimer=0;
 function toast(message){clearTimeout(noticeTimer);$('#notice').textContent=message;$('#notice').classList.add('visible');noticeTimer=setTimeout(()=>$('#notice').classList.remove('visible'),1900)}
 function tone(freq,duration=.17,type='sine',gain=.06,delay=0,endFreq=freq){
   if(!save.sound||!audioCtx||audioCtx.state!=='running')return;
@@ -26,21 +37,65 @@ function tone(freq,duration=.17,type='sine',gain=.06,delay=0,endFreq=freq){
   vol.gain.setValueAtTime(.0001,at);vol.gain.exponentialRampToValueAtTime(gain,at+Math.min(.03,duration/3));vol.gain.exponentialRampToValueAtTime(.0001,at+duration);
   osc.connect(vol);vol.connect(audioCtx.destination);osc.start(at);osc.stop(at+duration+.03);
 }
+let impactNoise;
+function playCombatImpact(heavy,magic,element){
+  if(!save.sound||audioCtx?.state!=='running')return;
+  // A short filtered crack gives the strike an attack even on small speakers.
+  if(!impactNoise){
+    impactNoise=audioCtx.createBuffer(1,Math.ceil(audioCtx.sampleRate*.12),audioCtx.sampleRate);
+    const samples=impactNoise.getChannelData(0);
+    for(let i=0;i<samples.length;i++)samples[i]=2*Math.random()-1;
+  }
+  const at=audioCtx.currentTime,duration=heavy?.105:.067;
+  const noise=audioCtx.createBufferSource(),filter=audioCtx.createBiquadFilter(),amp=audioCtx.createGain();
+  noise.buffer=impactNoise;
+  filter.type='bandpass';filter.Q.value=.72;
+  filter.frequency.setValueAtTime(magic?3400:2400,at);
+  filter.frequency.exponentialRampToValueAtTime(heavy?430:710,at+duration);
+  amp.gain.setValueAtTime(.001,at);
+  amp.gain.exponentialRampToValueAtTime(heavy?.23:.16,at+.003);
+  amp.gain.exponentialRampToValueAtTime(.001,at+duration);
+  noise.connect(filter);filter.connect(amp);amp.connect(audioCtx.destination);
+  noise.onended=()=>{noise.disconnect();filter.disconnect();amp.disconnect()};
+  noise.start(at);noise.stop(at+duration);
+  tone(heavy?165:230,heavy?.17:.10,'triangle',heavy?.105:.072,0,heavy?48:78);
+  if(magic){
+    const pitch={ice:1530,electric:940,water:670,wind:860,grass:590,fire:335,rock:250}[element]||660;
+    tone(pitch,.135,'sine',.038,.014,pitch*.71);
+  }else tone(heavy?1140:1440,.06,'sine',.033,0,590);
+}
+const backgroundMusic=$('#background-music');
+backgroundMusic.volume=.85;
+function playMusic(){
+  if(save.sound&&!document.hidden&&backgroundMusic.paused){
+    // A browser may require the next user gesture after restoring a tab.
+    backgroundMusic.play().catch(()=>{});
+  }
+}
 async function enableAudio(){
-  if(!save.sound)return;
+  if(!save.sound||document.hidden)return;
+  playMusic();
   try{
     if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
-    if(audioCtx.state==='suspended')await audioCtx.resume();
-    if(!ambientTimer){
-      let step=0;const melody=[220,329.63,392,293.66,261.63,329.63,246.94,293.66];
-      const music=()=>{if(!document.hidden){const f=melody[step%melody.length];tone(f,1.55,'sine',.03);tone(f/2,1.85,'sine',.022,.15);if(step%2===0)tone(f*1.5,.9,'triangle',.009,.46);step++}};
-      music();ambientTimer=setInterval(music,1550);
-    }
+    if(audioCtx.state!=='running')await audioCtx.resume();
   }catch{}
 }
-function toggleSound(){save.sound=!save.sound;persist();if(save.sound)enableAudio();else{clearInterval(ambientTimer);ambientTimer=0;audioCtx?.suspend()}updateSound()}
+function toggleSound(){
+  save.sound=!save.sound;
+  persist();
+  if(save.sound)enableAudio();
+  else{backgroundMusic.pause();audioCtx?.suspend().catch(()=>{})}
+  updateSound();
+}
 function updateSound(){const s=$('#sound');s.innerHTML=icon(save.sound?'sound':'mute');s.title=s.ariaLabel=save.sound?'关闭声音':'开启声音';s.setAttribute('aria-pressed',String(save.sound))}
-document.addEventListener('pointerdown',()=>enableAudio(),{once:true});
+document.addEventListener('pointerdown',enableAudio,{once:true});
+document.addEventListener('keydown',enableAudio,{once:true});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)backgroundMusic.pause();
+  else playMusic();
+});
+window.addEventListener('pagehide',()=>backgroundMusic.pause());
+window.addEventListener('pageshow',event=>{if(event.persisted)playMusic()});
 function setView(view){
   currentView=view;$('#lobby').dataset.view=view;$('#home').classList.remove('admiring');updateArtView();['home','map','archive'].forEach(v=>$('#'+v).hidden=v!==view);
   $$('.nav-item').forEach(el=>{el.classList.toggle('active',el.dataset.view===view);el.setAttribute('aria-current',el.dataset.view===view?'page':'false')});
@@ -89,7 +144,7 @@ function selectResonator(id,scroll=true){
     if(scroll&&!matchMedia('(prefers-reduced-motion: reduce)').matches)
       art.animate([{opacity:.30,transform:'translateX(9px)'},{opacity:1,transform:'translateX(0)'}],{duration:320,easing:'ease-out'});
   }
-  $('#hall-element').innerHTML=icon(element.icon)+'<span>'+element.name+'元素 · '+h.weapon+'</span>';
+  $('#hall-element').innerHTML=icon(element.icon)+'<span>'+element.name+'元素 · '+weaponName(h)+'</span>';
   $('#hall-model').textContent=h.model.toUpperCase();
   $('#hall-name').textContent=h.name;
   $('#hall-name').classList.toggle('long',h.name.length>4);
@@ -116,17 +171,39 @@ function closeModal(){if(modal.open)modal.close()}
 function showHero(id,edit=false){
   chosen=id;const h=byId(id),e=ELEMENTS[h.element],s=SOURCES[id],slot=save.party.indexOf(id);
   const editor=edit?'<div class="party-editor">'+save.party.map((v,i)=>'<button data-slot="'+i+'">替换 '+(i+1)+' · '+byId(v).name+'</button>').join('')+'</div>':'';
-  showModal('<article class="detail" style="--tone:'+h.color+';--el:'+e.color+'"><div class="detail-art"><img src="art/'+id+(original?'-archive':'-action')+'.webp" alt="'+h.name+(original?'原设':'冒险')+'立绘"><button class="art-toggle" id="toggle-art">'+(original?'查看冒险立绘':'查看 B 站原设')+' ⇄</button></div><div class="detail-copy"><div class="micro"><i></i>'+h.model.toUpperCase()+' / '+num(HEROES.indexOf(h)+1)+'</div><h2>'+h.name+'</h2><h3>'+icon(e.icon)+' '+e.name+'元素　/　'+h.weapon+'</h3><p>'+h.bio+'</p><blockquote>“'+h.quote+'”</blockquote><div class="kit"><span><small>元素战技 · E</small>'+h.skill+'</span><span><small>元素爆发 · Q</small>'+h.burst+'</span></div><button id="equip" class="launch detail-cta" '+(slot===0?'disabled':'')+'>'+icon(slot===0?'check':'users')+(slot===0?'当前领队':slot>0?'设为领队':'编入小队')+'</button>'+editor+'<button class="detail-model" id="detail-model">查看实机模型 '+icon('right')+'</button><p class="source-line">形象设计 · '+s.creator+'<br><a href="'+s.source+'" target="_blank" rel="noopener">B 站形象出处 ↗</a>　<a href="'+s.termsSource+'" target="_blank" rel="noopener">二创说明 ↗</a></p></div></article>');
+  showModal('<article class="detail" style="--tone:'+h.color+';--el:'+e.color+'"><div class="detail-art"><img src="art/'+id+(original?'-archive':'-action')+'.webp" alt="'+h.name+(original?'原设':'冒险')+'立绘"><button class="art-toggle" id="toggle-art">'+(original?'查看冒险立绘':'查看 B 站原设')+' ⇄</button></div><div class="detail-copy"><div class="micro"><i></i>'+h.model.toUpperCase()+' / '+num(HEROES.indexOf(h)+1)+'</div><h2>'+h.name+'</h2><h3>'+icon(e.icon)+' '+e.name+'元素</h3><p>'+h.bio+'</p><blockquote>“'+h.quote+'”</blockquote><div class="kit"><span><small>元素战技 · E</small>'+h.skill+'</span><span><small>元素爆发 · Q</small>'+h.burst+'</span></div>'+weaponPicker(h)+'<button id="equip" class="launch detail-cta" '+(slot===0?'disabled':'')+'>'+icon(slot===0?'check':'users')+(slot===0?'当前领队':slot>0?'设为领队':'编入小队')+'</button>'+editor+'<button class="detail-model" id="detail-model">查看实机模型 '+icon('right')+'</button><p class="source-line">形象设计 · '+s.creator+'<br><a href="'+s.source+'" target="_blank" rel="noopener">B 站形象出处 ↗</a>　<a href="'+s.termsSource+'" target="_blank" rel="noopener">二创说明 ↗</a></p></div></article>');
+  const picker=$('#modal .weapon-picker');
+  picker.onclick=event=>{
+    const choice=event.target.closest('button[data-weapon]');
+    if(!choice)return;
+    save.weapons[id]=choice.dataset.weapon;
+    persist();
+    for(const b of picker.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===choice));
+    if(featured===id)selectResonator(id,false);
+  };
   $('#detail-model').onclick=()=>{closeModal();window.showWhaleModel(id)};
   $('#toggle-art').onclick=()=>{original=!original;showHero(id,edit)};
   $('#equip').onclick=()=>{if(slot<0){showHero(id,true);return}if(slot>0){[save.party[0],save.party[slot]]=[save.party[slot],save.party[0]];persist();renderArchive();showHero(id)}};
 }
 function showGuide(){
- const rows=[['自由移动','W A S D 或方向键'],['环视与拉近镜头','按住画面拖动 / 滚轮'],['跳跃、展开与收起风翼','空格'],['疾跑 · 攀爬陡坡','Shift / 朝坡顶移动'],['普通攻击 · 元素战技 · 元素爆发','J / E / Q'],['交互 · 地图 · 切换队员','F / M / 1–4']];
- showModal('<div class="modal-box"><div class="micro"><i></i>FIELD MANUAL</div><h2>探索指南</h2>'+rows.map(r=>'<div class="guide-row"><span>'+r[0]+'</span><kbd>'+r[1]+'</kbd></div>').join('')+'<p class="footnote">手机横屏时，左手推动摇杆，右手拖动空白处转动镜头。进入深水会自动游泳。在空中再点跳跃展开风翼。找到锚点后点亮，就能从地图传送回来。</p></div>');
+ const touch=matchMedia('(pointer:coarse)').matches;
+ const rows=touch?[
+  ['行走与轻跑','轻推摇杆慢走，推到底并保持可轻跑'],
+  ['环视与缩放','拖动空白处 / 双指捏合'],
+  ['跳跃与滑翔','点跳跃，在空中再点一次'],
+  ['普攻、战技与爆发','点右下角对应按钮'],
+  ['交互、地图与换人','点交互提示、小地图或队员头像']
+ ]:[
+  ['行走与轻跑','W A S D 或方向键，持续移动自动提速'],
+  ['环视与缩放','按住画面拖动 / 滚轮'],
+  ['跳跃与滑翔','空格，空中再按一次'],
+  ['普通攻击 · 元素战技 · 元素爆发','J / E / Q'],
+  ['交互 · 地图 · 切换队员','F / M / 1–4']
+ ];
+ showModal('<div class="modal-box"><div class="micro"><i></i>FIELD MANUAL</div><h2>探索指南</h2>'+rows.map(r=>'<div class="guide-row"><span>'+r[0]+'</span><kbd>'+r[1]+'</kbd></div>').join('')+'<p class="footnote">在角色档案中可为每位队员切换潮纹长剑与专属武器。连续普攻可接三段连击，命中可积攒爆发能量。朝陡坡上方移动可以攀爬，进入深水会自动游泳。找到锚点后点亮，就能从地图传送回来。</p></div>');
 }
 function showSources(){
-  showModal('<div class="modal-box source"><div class="micro"><i></i>ART CREDITS</div><h2>二创署名与素材出处</h2><p>鲸鱼娘原型「溟月」由上善无形创作。DeepSeek 女仆版和其余九位 AI 娘的视觉设定取自 ZipZipPipe 公开的角色系列。图鉴可切换查看原作立绘，原图做了透明化和裁切。</p><p><a href="https://www.bilibili.com/opus/1231977657712771073" target="_blank" rel="noopener">上善无形 · 原型说明 ↗</a><br><a href="https://www.bilibili.com/video/BV1tE9XBbErS/" target="_blank" rel="noopener">ZipZipPipe · 大 AI 和小 AI 们 ↗</a><br><a href="https://www.bilibili.com/opus/1236803362705375305" target="_blank" rel="noopener">ZipZipPipe · Seed（豆包）原设 ↗</a></p><p>本作为非商业同人游戏。鲸鱼娘的改编立绘、三维模型及主视觉遵循 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>。其他角色按作者的署名、非商用二创说明使用。</p><p>大肥鱼使用 Manny 制作的 C01 常规比例鲸鱼娘模型，与克劳德大小姐、Gemini 猫娘和白龙娘的模型同属 Manny / ningfangtianwai-pixel 的 <a href="https://github.com/ningfangtianwai-pixel/ai-girls-3d" target="_blank" rel="noopener">AI Girls 3D</a>，原模型使用 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>。本作针对网页精简网格、压缩贴图，并适配角色动作。望潮港的守望雕像改编自「不想待在银河系」制作的 Q 版大肥鱼。<a href="models/credits.html" target="_blank" rel="noopener">各模型出处与改编说明 ↗</a></p><p>三章场景、冒险立绘、敌人插画及剧情为本作制作，插画使用 AI 辅助生成。元素属性、战斗招式与人物经历属于本作设定。</p></div>');
+  showModal('<div class="modal-box source"><div class="micro"><i></i>ART CREDITS</div><h2>二创署名与素材出处</h2><p>背景音乐《林间的散步道（钢琴曲）》来自岛屿森林，游戏中使用根据录屏重建音色的循环片段。</p><p>鲸鱼娘原型「溟月」由上善无形创作。DeepSeek 女仆版和其余九位 AI 娘的视觉设定取自 ZipZipPipe 公开的角色系列。图鉴可切换查看原作立绘，原图做了透明化和裁切。</p><p><a href="https://www.bilibili.com/opus/1231977657712771073" target="_blank" rel="noopener">上善无形 · 原型说明 ↗</a><br><a href="https://www.bilibili.com/video/BV1tE9XBbErS/" target="_blank" rel="noopener">ZipZipPipe · 大 AI 和小 AI 们 ↗</a><br><a href="https://www.bilibili.com/opus/1236803362705375305" target="_blank" rel="noopener">ZipZipPipe · Seed（豆包）原设 ↗</a></p><p>本作为非商业同人游戏。鲸鱼娘的改编立绘、三维模型及主视觉遵循 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>。其他角色按作者的署名、非商用二创说明使用。</p><p>大肥鱼使用 Manny 制作的 C01 常规比例鲸鱼娘模型，与克劳德大小姐、Gemini 猫娘和白龙娘的模型同属 Manny / ningfangtianwai-pixel 的 <a href="https://github.com/ningfangtianwai-pixel/ai-girls-3d" target="_blank" rel="noopener">AI Girls 3D</a>，原模型使用 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>。本作针对网页精简网格、压缩贴图，并适配角色动作。望潮港的守望雕像改编自「不想待在银河系」制作的 Q 版大肥鱼。<a href="models/credits.html" target="_blank" rel="noopener">各模型出处与改编说明 ↗</a></p><p>三章场景、冒险立绘、敌人插画及剧情为本作制作，插画使用 AI 辅助生成。元素属性、战斗招式与人物经历属于本作设定。</p></div>');
 }
 function showDisplay(){
  const modes=[['auto','自动'],['high','高清'],['fast','流畅']];

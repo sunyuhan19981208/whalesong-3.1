@@ -195,6 +195,10 @@ dialog#modal::backdrop {background: #061a26c2;}
 .quality-field legend {font-size: 13px;}
 .quality-field button {border: 1px solid #84999a83; color: #c6d6d8; padding: 7px 14px;}
 .quality-field button[aria-pressed=true] {border-color: #e6c994; color: var(--gold); background: #d7bd8320;}
+.weapon-picker {display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; border: 0; padding: 0;}
+.weapon-picker legend {margin-bottom: 8px; color: #d5e0df; font-size: 14px;}
+.weapon-picker button {padding: 8px 14px; min-height: 40px; color: #d4dedf; border: 1px solid #81999c; border-radius: 3px; font-size: 14px;}
+.weapon-picker button[aria-pressed=true] {border-color: #e6c994; color: #f7dfab; background: #d7bd8320;}
 button:focus-visible, a:focus-visible {outline: 2px solid #ffe5aa; outline-offset: 2px;}
 .load-world i {display: block; margin-top: 18px; height: 2px; background: linear-gradient(90deg,transparent,#a38b5c,transparent); animation: world-load 1.2s ease-in-out infinite;}
 @keyframes world-load {50% {opacity: .3;}}
