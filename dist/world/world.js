@@ -1,12 +1,14 @@
 import * as T from './three.module.min.js';
 import {heightAt,WATER_Y,createLandscape,loadLandscapeTextures} from './landscape.js';
 import {loadPort,addPort} from './tide-port.js';
+import {JOG_SPEED,WALK_SPEED} from './actor-stride.js';
 import {loadGameAvatar} from './game-avatar.js';
 import {createEnemy,createRelic} from './relics.js';
 import {REGIONS,BEACONS,EDGE,miniMap,fullMap,prepareMap} from './atlas.js';
 import {loadWorld,saveWorld,reaction} from './state.js';
 import {createControls} from './controls.js';
 import {createEffects} from './effects.js';
+import {attackProfile,aimTarget,inReach,frontReached,recoil,stepRecoil,impactScale} from './combat.js';
 import {makeGlider} from './glider.js';
 
 const game=document.getElementById('game'),overlay=document.getElementById('world-overlay');
@@ -21,7 +23,7 @@ let compassHeading=NaN, mapX=Infinity, mapZ=Infinity, mapYaw=Infinity, mapPins='
 let mode='off',frame=0,stamp=0,time=0,uiClock=1,storeClock=0,region=-9,activeId='',mapSelect=0,context=null;
 let toastUntil=0,arrivalUntil=0,burstUntil=0,hitStop=0,swimming=false,climbing=false,lastGround=0,cameraSnap=true,pausedByDialog=false;
 let wingOpen=0,orbitYaw=0,orbitPitch=0,boomLength=0;
-let travelSpeed=0,turnLean=0;
+let travelSpeed=0,turnLean=0,movingTime=0;
 const footSlope={x:0,z:0};
 let quality=1,maxQuality=1,constrained=false,frameMean=1/60,adaptClock=0;
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
@@ -47,7 +49,7 @@ function addRelic(kind,i,x,z){
 function spawnEnemies(){
  REGIONS.forEach((r,i)=>r.foes.forEach(([x,z],j)=>{
   const boss=j===2,model=createEnemy(i,boss),max=boss?180+95*i:48+19*i,y=Math.max(WATER_Y,heightAt(x,z));
-  const e={...model,x,z,y,homeX:x,homeZ:z,i,j,boss,hp:state.regions[i].killed[j]?0:max,max,dir:0,cd:1.2,wind:0,mark:'',markTime:0,stun:0,flash:0,move:0,slow:0,poison:0,nextPoison:0,engaged:false,special:false};
+  const e={...model,x,z,y,homeX:x,homeZ:z,i,j,boss,hp:state.regions[i].killed[j]?0:max,max,dir:0,cd:1.2,wind:0,mark:'',markTime:0,stun:0,flash:0,move:0,slow:0,poison:0,nextPoison:0,engaged:false,special:false,baseScale:model.root.scale.clone(),pushX:0,pushZ:0,fall:0};
   e.shadow=shadow(boss?3.7:1.8);e.root.position.set(x,y,z);e.root.visible=e.hp>0;e.shadow.visible=e.root.visible;scene.add(e.root);units.push(e);
  }));
 }
@@ -127,9 +129,9 @@ async function prepareParty(report){
 }
 function syncAvatar(){
  const id=selectedHero().id;
- if(avatar&&activeId===id)return;
- if(avatar)avatar.root.visible=false;
- activeId=id;avatar=avatars.get(id);avatar.root.visible=true;avatar.root.position.set(p.x,p.y,p.z);avatar.root.rotation.y=p.yaw;
+ if(avatar&&activeId===id){avatar.setWeapon?.(weaponFor(id));return}
+ if(avatar){avatar.root.visible=false;avatar.setWeaponDrawn(false,true)}
+ activeId=id;avatar=avatars.get(id);avatar.setWeapon?.(weaponFor(id));avatar.setWeaponDrawn(weaponDrawn(),true);avatar.root.visible=true;avatar.root.position.set(p.x,p.y,p.z);avatar.root.rotation.y=p.yaw;
  const el=ELEMENTS[selectedHero().element];
  $('[data-act="skill"]').innerHTML=icon(el.icon);$('[data-act="burst"]').innerHTML=icon('star');
 }
@@ -150,6 +152,7 @@ function resize(){
 }
 function focusField(){field.focus({preventScroll:true})}
 function continueGame(){
+ movingTime=0;travelSpeed=0;
  mode='play';overlay.hidden=true;$('#world-hud').hidden=false;controls.reset();stamp=performance.now();focusField();syncAvatar();refreshParty();hud();
 }
 function renderEntryFrame(){
@@ -191,7 +194,7 @@ export async function openWorld(track,heroId,report){
  else if(region===-9)arrival('望潮坡');
 }
 function exitToLobby(view='home'){
- confirmWorld();mode='off';controls.reset();cancelAnimationFrame(frame);frame=0;game.hidden=true;$('#lobby').hidden=false;document.body.classList.remove('playing');setView(view);selectResonator(selectedHero().id,false);
+ clearCombat();confirmWorld();mode='off';controls.reset();cancelAnimationFrame(frame);frame=0;game.hidden=true;$('#lobby').hidden=false;document.body.classList.remove('playing');setView(view);selectResonator(selectedHero().id,false);
 }
 function panel(label,title,copy,buttons){
  controls.reset();overlay.hidden=false;
@@ -211,7 +214,7 @@ function bindUI(){
  $('#controls-hint').textContent='WASD 移动　·　拖动环视　·　M 地图';
  $('#interact').onclick=interact;
  $('#modal').addEventListener('close',()=>{if(pausedByDialog&&mode==='guide'){pausedByDialog=false;continueGame()}});
- const labels={jump:'␣',dash:'⇧',attack:'J',skill:'E',burst:'Q'};$$('.world-actions button').forEach(b=>b.dataset.key=labels[b.dataset.act]);
+ const labels={jump:'␣',attack:'J',skill:'E',burst:'Q'};$$('.world-actions button').forEach(b=>b.dataset.key=labels[b.dataset.act]);
  window.addEventListener('rift-quality',applyGraphics);window.addEventListener('resize',resize);new ResizeObserver(resize).observe(game);
  document.addEventListener('visibilitychange',()=>{if(document.hidden&&mode==='play')pause()});window.addEventListener('pagehide',confirmWorld);
  field.addEventListener('webglcontextlost',e=>{e.preventDefault();confirmWorld();mode='lost';panel('GRAPHICS','三维画面已暂停','浏览器释放了图形资源。恢复后可从当前位置继续。',[['重新载入',()=>location.reload()],['角色大厅',()=>exitToLobby()]])});
@@ -238,6 +241,7 @@ function mapDetails(){
  const warp=document.createElement('button');warp.disabled=!state.anchors[mapSelect];warp.textContent=warp.disabled?'抵达后可点亮锚点':'传送至此';warp.onclick=()=>{if(!state.anchors[mapSelect])return;teleport(mapSelect);continueGame();arrival(a.name)};side.append(warp);
 }
 function teleport(i){
+ clearCombat();
  travelSpeed=0;turnLean=0;footSlope.x=0;footSlope.z=0;
  const a=BEACONS[i];p.x=a.x;p.z=a.z+3.2;p.y=heightAt(p.x,p.z);p.vy=0;p.ground=true;p.glide=false;p.stamina=100;p.hp=180;p.invul=2.5;state.lastAnchor=i;climbing=false;cameraSnap=true;confirmWorld();
 }
@@ -275,61 +279,181 @@ function interact(){
  save.cleared=state.regions.filter(r=>r.sealed).length;persist();confirmWorld();mode='dialog';panel(next<0?'STORY COMPLETE':'REGION RESTORED',next<0?'三域共鸣 · 一起回家':REGIONS[i].place+'已唤醒',CHAPTERS[i].outro,[[next<0?'继续自由探索':'继续旅程',continueGame],['查看世界地图',()=>openMap()]]);tone(523,.5,'sine',.08);tone(784,.65,'sine',.06,.2);
 }
 const strength={deepseek:1,claude:1.13,gpt:1.09,gemini:.98,qwen:.96,grok:1.33,glm:1.02,kimi:1.07,minimax:.94,doubao:1.04};
+let swing=null, nextSerial=0, queuedKind='', chainStep=0, chainUntil=0;
+let cameraKick=0, kickAge=0, weaponUntil=0;
+const holsterDelay=2.4;
+function weaponDrawn(){
+ return Boolean(swing)||time<weaponUntil||units.some(e=>e.hp>0&&e.engaged&&gap(p,e)<=24);
+}
+const projectiles=[];
+function cancelSwing(){
+ swing=null;queuedKind='';chainStep=0;chainUntil=0;
+}
+function clearCombat(){
+ cancelSwing();projectiles.length=0;movingTime=0;weaponUntil=0;avatar?.setWeaponDrawn(false,true);hitStop=0;cameraKick=0;burstUntil=0;
+ $('#burst-cut').hidden=true;
+}
 function attack(kind){
- if(mode!=='play')return;const h=selectedHero(),el=ELEMENTS[h.element],slot=p.slot;
- const skill=kind==='skill',burst=kind==='burst',magic=skill||burst;
- if(p.attackCD>0||climbing)return;
- if(skill&&p.cool[slot]>0){toastWorld('战技冷却 · '+Math.ceil(p.cool[slot])+' 秒',.7);return}
- if(burst&&p.energy[slot]<99.5){toastWorld('爆发能量 '+Math.floor(p.energy[slot])+' / 100',.75);return}
- const melee=['gpt','grok','qwen'].includes(h.id),range=burst?12:skill?12.5:melee?3.6:7.8;
- const nearby=units.filter(e=>e.hp>0&&gap(e,p)<range+(e.boss?1.3:.3)&&Math.abs(p.y-e.y)<(burst?12:6)).sort((a,b)=>gap(a,p)-gap(b,p));
- const target=nearby[0];
- if(target)p.yaw=Math.atan2(target.x-p.x,target.z-p.z);
- p.cast=magic;p.attack=burst?.72:skill?.53:.38;p.attackCD=burst?.55:skill?.43:.33;p.combo++;
- const dirX=Math.sin(p.yaw),dirZ=Math.cos(p.yaw),sx=p.x+dirX*.55,sz=p.z+dirZ*.55;
- if(burst){
-  p.energy[slot]=0;p.invul=1.1;effects.burst(p.x,p.y+.1,p.z,el.color,h.element,11);effects.stars(p.x,p.y+1,p.z,el.color,32,2.6);
-  const cut=$('#burst-cut');if(!reducedEffects()){cut.hidden=false;cut.style.setProperty('--el',el.color);cut.querySelector('img').src='art/'+h.id+'-face.webp';cut.querySelector('b').textContent=h.burst;burstUntil=time+.95}
-  tone(196,.55,'triangle',.07,0,700);
- }else if(skill){
-  p.cool[slot]=4.2;effects.wave(p.x,p.y+.1,p.z,el.color,2.1,.45);
-  const tx=target?.x??sx+dirX*6.5,tz=target?.z??sz+dirZ*6.5,ty=(target?.y??p.y)+1;
-  effects.shot(sx,p.y+1.4,sz,tx,ty,tz,el.color,h.element,true);
-  toastWorld(h.skill,1);tone(415,.25,'triangle',.05,0,820);
- }else{
-  if(melee)effects.strike(sx,p.y,sz,p.yaw,el.color,p.combo);
-  else effects.shot(sx,p.y+1.3,sz,target?.x??sx+dirX*5,(target?.y??p.y)+1,target?.z??sz+dirZ*5,el.color,h.element);
-  tone(280,.12,'triangle',.035,0,115);
+ if(mode!=='play'||climbing)return;
+ if(swing){
+  if(swing.duration-swing.age<.22)queuedKind=kind;
+  return;
  }
- if(magic){
-  if(h.element==='water')p.hp=Math.min(180,p.hp+(burst?42:10));
-  if(h.element==='rock')p.shield=burst?9:5;
-  if(h.element==='wind')p.invul=burst?1.3:.6;
-  for(const c of chests)if(!c.active&&gap(c,p)<8){
-   if(REGIONS[c.i].element===h.element){c.active=true;state.regions[c.i].chest=true;awardDiscovery(c.i,'chest');p.hp=Math.min(180,p.hp+35);p.energy=p.energy.map(n=>Math.min(100,n+25));effects.stars(c.x,c.y+1,c.z,0xffd88a,24,2);toastWorld('宝箱开启 · 全队能量 +25',2);confirmWorld()}
+ const h=selectedHero(),slot=p.slot;
+ if(kind==='skill'&&p.cool[slot]>0){toastWorld('战技冷却 · '+Math.ceil(p.cool[slot])+' 秒',.7);return}
+ if(kind==='burst'&&p.energy[slot]<99.5){toastWorld('爆发能量 '+Math.floor(p.energy[slot])+' / 100',.75);return}
+ const melee=usesMeleeWeapon(h.id);
+ const combo=kind==='attack'&&melee&&time<=chainUntil?chainStep:0;
+ const profile=attackProfile(kind,melee,combo,h.id);
+ weaponUntil=time+profile.duration+holsterDelay;
+ movingTime=0;
+ swing={...profile,hero:h.id,element:h.element,kind,melee,combo,serial:++nextSerial,slot,
+  progress:0,age:0,released:false,yaw:p.yaw,target:aimTarget(units,p,profile,kind==='attack'&&melee?3:6)};
+ if(kind==='attack'&&melee){chainStep=(combo+1)%3;chainUntil=time+profile.duration+.42}
+ else{chainStep=0;chainUntil=0}
+ if(kind!=='attack'){
+  const yaw=swing.target?Math.atan2(swing.target.x-p.x,swing.target.z-p.z):p.yaw;
+  effects.cast(p.x,p.y,p.z,yaw,h.id,ELEMENTS[h.element].color,kind==='burst');
+  if(kind==='skill')toastWorld(h.skill,1);
+ }
+}
+function magicSupport(h,burst){
+ if(h.element==='water')p.hp=Math.min(180,p.hp+(burst?42:10));
+ if(h.element==='rock')p.shield=burst?9:5;
+ if(h.element==='wind')p.invul=burst?1.3:.6;
+ for(const c of chests){
+  if(c.active||gap(c,p)>=8||REGIONS[c.i].element!==h.element)continue;
+  c.active=true;state.regions[c.i].chest=true;awardDiscovery(c.i,'chest');
+  p.hp=Math.min(180,p.hp+35);p.energy=p.energy.map(n=>Math.min(100,n+25));
+  effects.stars(c.x,c.y+1,c.z,0xffd88a,24,2);toastWorld('宝箱开启 · 全队能量 +25',2);confirmWorld();
+ }
+}
+function feedback(stop,kick){
+ if(reducedEffects())return;
+ hitStop=Math.max(hitStop,stop);cameraKick=Math.max(cameraKick,kick);kickAge=0;
+}
+function damageTargets(move,origin,targets){
+ const h=byId(move.hero),el=ELEMENTS[h.element],burst=move.kind==='burst',skill=move.kind==='skill';
+ const magic=skill||burst,heavy=burst||(!magic&&move.melee&&move.combo===2);
+ let hits=0;
+ for(const e of targets){
+  if(!e.hp)continue;
+  let dmg=Math.round((burst?75:skill?35:15)*move.power*strength[h.id]*(1+.055*(teamLevel()-1)));
+  let tag='';
+  if(magic){
+   tag=reaction(e.mark,h.element);
+   if(tag){dmg=Math.round(dmg*1.6);if(tag==='冻结')e.stun=2;if(tag==='结晶')p.shield=4}
+   e.mark=h.element;e.markTime=7;
+   if(h.element==='ice')e.slow=3;
+   if(h.element==='grass'){e.poison=4;e.nextPoison=.8}
+  }
+  e.hp=Math.max(0,e.hp-dmg);e.flash=.22;e.stun=Math.max(e.stun,e.boss?.10:heavy?.40:.22);
+  e.engaged=true;e.heavyImpact=heavy;hits++;
+  recoil(e,origin,move.yaw,move.push);
+  if(heavy&&!e.boss&&e.wind>0){e.wind=0;e.cd=.65}
+  effects.label(e.x,e.y+(e.boss?3.8:2.0),e.z,dmg,tag?'#ffe08c':magic?el.color:'#fff9df',{tag,heavy});
+  effects.impact(e.x,e.y+(e.boss?1.65:.95),e.z,move.yaw,el.color,{heavy,magic,element:h.element,sound:hits===1});
+  if(!e.hp)defeat(e);
+ }
+ if(!hits)return;
+ weaponUntil=Math.max(weaponUntil,time+holsterDelay);
+ if(!burst&&!move.rewarded){
+  move.rewarded=true;
+  p.energy[move.slot]=Math.min(100,p.energy[move.slot]+(skill?18:10));
+  for(let i=0;i<4;i++)if(i!==move.slot)p.energy[i]=Math.min(100,p.energy[i]+(skill?8:3));
+ }
+ feedback(heavy?.064:skill?.044:move.melee?.036:.018,heavy?.078:skill?.048:.026);
+ hud();
+}
+function releaseMove(move){
+ const h=byId(move.hero),el=ELEMENTS[h.element],burst=move.kind==='burst',skill=move.kind==='skill';
+ const origin={x:p.x,y:p.y,z:p.z},dx=Math.sin(move.yaw),dz=Math.cos(move.yaw);
+ const sx=p.x+dx*.55,sz=p.z+dz*.55;
+ if(skill||burst){
+  if(burst)p.energy[move.slot]=0;
+  else p.cool[move.slot]=4.2;
+  magicSupport(h,burst);
+ }
+ if(burst){
+  p.invul=Math.max(p.invul,.8);
+  effects.burst(p.x,p.y+.1,p.z,el.color,h.element,11,h.id);
+  const cut=$('#burst-cut');
+  if(!reducedEffects()){cut.hidden=false;cut.style.setProperty('--el',el.color);cut.querySelector('img').src='art/'+h.id+'-face.webp';cut.querySelector('b').textContent=h.burst;burstUntil=time+.82}
+  tone(196,.55,'triangle',.07,0,700);
+  damageTargets(move,origin,units.filter(e=>inReach(p,e,move.yaw,move.range,Math.PI,12)));
+ }else if(move.shape){
+  effects.skillRelease(p.x,p.y,p.z,move.yaw,h.id,el.color,move.range,move.travel||.24);
+  tone(415,.25,'triangle',.05,0,820);
+  if(move.shape==='sweep'){
+   damageTargets(move,origin,units.filter(e=>inReach(p,e,move.yaw,move.range,move.halfArc)));
+  }else{
+   projectiles.push({front:true,start:time,move,origin,struck:new Set()});
+  }
+ }else if(!skill&&move.melee){
+  effects.strike(sx,p.y,sz,move.yaw,el.color,move.combo+1);
+  tone(310-move.combo*37,.13,'triangle',.035,0,110);
+  damageTargets(move,origin,units.filter(e=>inReach(p,e,move.yaw,move.range,move.halfArc)));
+ }else{
+  if(skill)tone(415,.25,'triangle',.05,0,820);
+  else tone(280,.12,'triangle',.035,0,115);
+  const target=move.target&&inReach(p,move.target,move.yaw,move.range,move.halfArc,6)?move.target:null;
+  const end={x:target?.x??p.x+dx*move.range,y:target?.y??p.y,z:target?.z??p.z+dz*move.range};
+  const flight=effects.shot(sx,p.y+1.4,sz,end.x,end.y+1,end.z,el.color,h.element,skill,h.id);
+  projectiles.push({due:time+flight,end,move,origin});
+ }
+ hud();
+}
+function advanceCombat(dt){
+ for(let i=projectiles.length-1;i>=0;i--){
+  const shot=projectiles[i];
+  if(shot.front){
+   const fraction=Math.min(1,(time-shot.start)/shot.move.travel);
+   const distance=shot.move.range*fraction;
+   const targets=units.filter(e=>!shot.struck.has(e)&&frontReached(shot.move,shot.origin,e,distance));
+   for(const e of targets)shot.struck.add(e);
+   damageTargets(shot.move,shot.origin,targets);
+   if(fraction>=1)projectiles.splice(i,1);
+   continue;
+  }
+  if(time<shot.due)continue;
+  projectiles.splice(i,1);
+  if(shot.hostile){
+   if(gap(p,shot.end)<1.2&&Math.abs(p.y-shot.end.y)<1.8)hurt(shot.damage);
+   if(mode!=='play')return;
+  }else{
+   const area=shot.move.kind==='skill';
+   const targets=units.filter(e=>e.hp&&Math.abs(e.y-shot.end.y)<(area?4:2.5)&&gap(e,shot.end)<(area?3.7:e.boss?1.8:1.15));
+   if(!area)targets.sort((a,b)=>gap(a,shot.end)-gap(b,shot.end));
+   damageTargets(shot.move,shot.origin,area?targets:targets.slice(0,1));
   }
  }
- let hits=0;for(const e of nearby){
-  if(!burst&&e!==target&&(!skill||gap(e,target)>3.7))continue;
-  let dmg=Math.round((burst?75:skill?35:15)*strength[h.id]*(1+.055*(teamLevel()-1)));
-  let tag='';if(magic){tag=reaction(e.mark,h.element);if(tag){dmg=Math.round(dmg*1.6);if(tag==='冻结')e.stun=2;if(tag==='结晶')p.shield=4}e.mark=h.element;e.markTime=7;if(h.element==='ice')e.slow=3;if(h.element==='grass'){e.poison=4;e.nextPoison=.8}}
-  e.hp=Math.max(0,e.hp-dmg);e.flash=.22;e.stun=Math.max(e.stun,e.boss?.10:.28);e.engaged=true;hits++;
-  effects.label(e.x,e.y+(e.boss?3.8:2.0),e.z,(tag?tag+' ':'')+dmg,tag?'#ffe08c':magic?el.color:'#fff9df');
-  effects.stars(e.x,e.y+1.0,e.z,el.color,magic?12:6,1.2);
-  if(e.hp===0)defeat(e);
+ if(!swing)return;
+ const move=swing;
+ move.age+=dt;move.progress=Math.min(1,move.age/move.duration);
+ if(!move.released&&move.target?.hp){
+  const want=Math.atan2(move.target.x-p.x,move.target.z-p.z);
+  const delta=Math.atan2(Math.sin(want-p.yaw),Math.cos(want-p.yaw));
+  p.yaw+=delta*(1-Math.exp(-24*dt));
  }
- if(hits&&!burst){p.energy[slot]=Math.min(100,p.energy[slot]+(skill?18:10));for(let i=0;i<4;i++)if(i!==slot)p.energy[i]=Math.min(100,p.energy[i]+(skill?8:3))}
- if(hits&&melee&&!reducedEffects())hitStop=.035;hud();
+ if(!move.released&&move.progress>=move.contact){
+  move.yaw=p.yaw;move.released=true;releaseMove(move);
+ }
+ if(move.progress<1)return;
+ swing=null;
+ const queued=queuedKind;queuedKind='';
+ if(queued)attack(queued);
 }
 function defeat(e){
- e.root.visible=e.shadow.visible=false;state.regions[e.i].killed[e.j]=true;awardDiscovery(e.i,e.boss?4:e.j);p.hp=Math.min(180,p.hp+8);
+ e.fall=.22;e.root.visible=e.shadow.visible=true;state.regions[e.i].killed[e.j]=true;awardDiscovery(e.i,e.boss?4:e.j);p.hp=Math.min(180,p.hp+8);
  effects.wave(e.x,e.y+.15,e.z,CHAPTERS[e.i].color,2.5);if(e.boss)toastWorld(CHAPTERS[e.i].boss+'已被击退',2);
  confirmWorld();
 }
 function hurt(dmg){
  if(p.invul>0||mode!=='play')return;
+ weaponUntil=Math.max(weaponUntil,time+holsterDelay);
  if(p.shield>0){p.shield=0;p.invul=.75;effects.label(p.x,p.y+2.2,p.z,'结晶护盾','#ffe5ac');return}
  p.hp=Math.max(0,p.hp-dmg);p.invul=.85;effects.label(p.x,p.y+2.1,p.z,'−'+dmg,'#ffbca3');tone(150,.18,'triangle',.04,0,70);
+ feedback(.032,.052);
  if(!p.hp)rescue('小队失去战斗力');
 }
 function rescue(reason){
@@ -337,7 +461,7 @@ function rescue(reason){
  panel('WAYPOINT',reason,'锚点的光把队伍带回了安全处，已获得的星屑与探索进度均已保存。',[['重整出发',continueGame]]);
 }
 function switchMember(slot){
- if(slot===p.slot||slot<0||slot>3||mode!=='play')return;p.slot=slot;p.attack=0;p.invul=Math.max(p.invul,.3);syncAvatar();refreshParty();hud();
+ if(slot===p.slot||slot<0||slot>3||mode!=='play')return;cancelSwing();p.slot=slot;p.invul=Math.max(p.invul,.3);syncAvatar();refreshParty();hud();
  const c=ELEMENTS[selectedHero().element].color;effects.wave(p.x,p.y+.2,p.z,c,1.8,.37);effects.stars(p.x,p.y+1,p.z,c,10,1);tone(523,.16,'sine',.045);confirmWorld();
 }
 function jump(){
@@ -349,7 +473,6 @@ function action(a,val){
  if(a==='pause'){pause();return}if(a==='map'){if(mode==='map')continueGame();else if(mode==='play')openMap();return}
  if(mode!=='play')return;
  enableAudio();if(a==='slot')switchMember(val);else if(a==='party')exitToLobby('archive');else if(a==='interact')interact();else if(a==='jump')jump();
- else if(a==='dash'&&p.dashCD<=0&&p.stamina>=10&&!climbing){const ax=controls.axes();if(Math.hypot(ax.x,ax.y)<.1)p.yaw=Math.PI+state.yaw;p.dash=.30;p.invul=.35;p.dashCD=.85;p.stamina-=10;tone(260,.14,'triangle',.035,0,75)}
  else if(['attack','skill','burst'].includes(a))attack(a);
 }
 function terrainGradient(x,z){const e=.38;return [(heightAt(x+e,z)-heightAt(x-e,z))/(2*e),(heightAt(x,z+e)-heightAt(x,z-e))/(2*e)]}
@@ -359,15 +482,29 @@ function playerStep(dt){
  let dx=(Math.cos(a)*ax.x-Math.sin(a)*ax.y)/Math.max(1,len),dz=(-Math.sin(a)*ax.x-Math.cos(a)*ax.y)/Math.max(1,len);
  const h=heightAt(p.x,p.z),deep=h<WATER_Y-1.05;
  swimming=deep&&p.y<=WATER_Y-.78&&p.vy<=0;
- const grad=len>.03&&p.ground?terrainGradient(p.x,p.z):[0,0],uphill=grad[0]*dx+grad[1]*dz;
+ const grad=(len>.03||swing)&&p.ground?terrainGradient(p.x,p.z):[0,0],uphill=grad[0]*dx+grad[1]*dz;
  const steep=p.ground&&uphill>.83&&p.stamina>.5&&!swimming;
- let running=controls.held('dash')&&len>.12&&p.stamina>1&&!swimming&&!steep;
- let speed=swimming?3.6:steep?2.5:p.glide?6.8:running?10.5:6.55;
- if(p.attack>.24&&!p.glide)speed*=.45;
- if(p.dash>0){dx=Math.sin(p.yaw);dz=Math.cos(p.yaw);speed=swimming?8.4:16}
- else if(len>.05&&p.attack<=.18){const want=Math.atan2(dx,dz),d=Math.atan2(Math.sin(want-p.yaw),Math.cos(want-p.yaw));p.yaw+=d*(1-Math.exp(-16*dt))}
+ const moving=len>.08;
+ const effort=Math.min(1,len);
+ const jogMix=T.MathUtils.smoothstep(movingTime,.70,1.50)*T.MathUtils.smoothstep(effort,.55,1);
+ const pace=T.MathUtils.lerp(WALK_SPEED,JOG_SPEED,jogMix);
+ let speed=swimming?3.6:steep?2.5:p.glide?6.8:pace;
+ if(swing&&!p.glide){
+  if(p.ground&&!swimming)speed=WALK_SPEED*T.MathUtils.smoothstep(swing.progress,.80,1);
+  else speed*=swing.progress<.68?.32:.68;
+ }
+ if(moving&&!swing){
+  const want=Math.atan2(dx,dz),d=Math.atan2(Math.sin(want-p.yaw),Math.cos(want-p.yaw));
+  p.yaw+=d*(1-Math.exp(-16*dt));
+  if(p.ground&&!steep&&!swimming){
+   speed=T.MathUtils.damp(travelSpeed,pace*effort,18,dt)*Math.max(0,Math.cos(want-p.yaw));
+   dx=Math.sin(p.yaw);dz=Math.cos(p.yaw);
+  }
+ }
+ if(!moving){dx=0;dz=0}
  if(uphill>1.2&&p.stamina<1){dx-=grad[0]*.55;dz-=grad[1]*.55;speed=2.3}
- let nx=clamp(p.x+dx*speed*dt,-EDGE+2,EDGE-2),nz=clamp(p.z+dz*speed*dt,-EDGE+2,EDGE-2);
+ let nx=clamp(p.x+dx*speed*dt,-EDGE+2,EDGE-2);
+ let nz=clamp(p.z+dz*speed*dt,-EDGE+2,EDGE-2);
  let floor=heightAt(nx,nz),wall=false;
  for(const o of obstacles){
   const ox=nx-o.x,oz=nz-o.z;if(Math.abs(ox)>o.r+1||Math.abs(oz)>o.r+1)continue;
@@ -393,28 +530,40 @@ function playerStep(dt){
    if(p.y<=floor){p.y=floor;p.vy=0;p.ground=true;p.glide=false}}
  }
  if(p.ground)lastGround=time;
- const moving=len>.08||p.dash>0;
- const cost=swimming&&moving?5:climbing&&moving?9:p.glide?6:running&&moving?6.5:0;
+ if(!moving||swing||swimming||climbing||travelSpeed<.12)movingTime=0;
+ else if(p.ground)movingTime=Math.min(1.5,movingTime+dt);
+ const cost=swimming&&moving?5:climbing&&moving?9:p.glide?6:0;
  p.stamina=clamp(p.stamina+(cost?-cost:swimming?2.5:p.ground?14:1)*dt,0,100);
  if(p.stamina<.1){p.glide=false;if(swimming&&moving){rescue('水中体力耗尽');return}}
- p.motion=p.attack>0?(p.cast?'cast':'attack'):swimming?'swim':climbing?'climb':p.glide?'glide':!p.ground?'jump':moving?(running||p.dash>0?'run':'walk'):'idle';
+ p.motion=swimming?'swim':climbing?'climb':p.glide?'glide':!p.ground?'jump':moving?(travelSpeed>3.1?'run':'walk'):'idle';
  p.speed=moving?Math.min(1,len||1):0;
- const striding=p.motion==='walk'||p.motion==='run';
+ const striding=!swing&&(p.motion==='walk'||p.motion==='run');
  const bank=striding?clamp(-(p.yaw-previousYaw)/dt*travelSpeed*.003,-.09,.09):0;
  turnLean=T.MathUtils.damp(turnLean,bank,11,dt);
  // Express the ground grade in the actor's frame. Raised collision platforms
  // have a level top even where the terrain beneath them is steep.
- const onTerrain=striding&&Math.abs(p.y-terrainFloor)<.12;
+ const onTerrain=p.ground&&(striding||swing)&&Math.abs(p.y-terrainFloor)<.12;
  const cs=Math.cos(p.yaw),sn=Math.sin(p.yaw);
  footSlope.x=T.MathUtils.damp(footSlope.x,onTerrain?clamp(grad[0]*cs-grad[1]*sn,-.65,.65):0,18,dt);
  footSlope.z=T.MathUtils.damp(footSlope.z,onTerrain?clamp(grad[0]*sn+grad[1]*cs,-.65,.65):0,18,dt);
- if(controls.held('attack'))attack('attack');
- for(const k of ['attack','attackCD','dash','dashCD','invul','shield'])p[k]=Math.max(0,p[k]-dt);
+ if(!swing&&controls.held('attack'))attack('attack');
+ for(const k of ['invul','shield'])p[k]=Math.max(0,p[k]-dt);
  for(let i=0;i<4;i++)p.cool[i]=Math.max(0,p.cool[i]-dt);
 }
 function animateUnits(dt){
  for(const e of units){
-  if(!e.hp)continue;const d=gap(p,e);if(d>90){e.root.visible=e.shadow.visible=false;continue}e.root.visible=e.shadow.visible=true;
+  if(!e.hp){
+   if(e.fall>0){
+    e.fall=Math.max(0,e.fall-dt);stepRecoil(e,dt,obstacles,EDGE-2);
+    const remaining=e.fall/.22;
+    e.root.scale.copy(e.baseScale).multiplyScalar(1-(1-remaining)**2);
+    e.root.position.set(e.x,e.y+.14*(1-remaining),e.z);
+    e.shadow.visible=false;e.root.visible=remaining>0;
+   }
+   continue;
+  }
+  stepRecoil(e,dt,obstacles,EDGE-2);
+  const d=gap(p,e);if(d>90){e.root.visible=e.shadow.visible=false;continue}e.root.visible=e.shadow.visible=true;
   e.flash=Math.max(0,e.flash-dt);e.stun=Math.max(0,e.stun-dt);e.slow=Math.max(0,e.slow-dt);e.cd-=dt;e.markTime-=dt;if(e.markTime<0)e.mark='';
   if(e.poison>0){e.poison-=dt;e.nextPoison-=dt;if(e.nextPoison<=0){e.hp=Math.max(0,e.hp-5);e.nextPoison=.85;if(!e.hp){defeat(e);continue}}}
   const reach=e.i===0?(e.boss?3.5:2.25):e.i===1?8:6.7;
@@ -423,14 +572,24 @@ function animateUnits(dt){
   if(!e.stun){
    if(e.wind>0){e.wind-=dt;if(e.wind<=0){
     const burst=e.special,spread=burst?2.4:0,hit=d<reach+spread+.8&&Math.abs(p.y-e.y)<(burst?2.6:2.3);
-    if(e.i===0||burst)effects.wave(e.x,e.y+.16,e.z,CHAPTERS[e.i].color,reach+spread,.55);
-    else effects.shot(e.x,e.y+1.75,e.z,p.x,p.y+1,p.z,CHAPTERS[e.i].color,'');
-    if(hit)hurt(e.boss?(burst?32:20):12);e.cd=e.boss?1.65:2.5;e.special=false;if(mode!=='play')return;
+    const damage=e.boss?(burst?32:20):12;
+    if(e.i===0||burst){
+     effects.wave(e.x,e.y+.16,e.z,CHAPTERS[e.i].color,reach+spread,.55);
+     if(hit)hurt(damage);
+    }else{
+     const flight=effects.shot(e.x,e.y+1.75,e.z,p.x,p.y+1,p.z,CHAPTERS[e.i].color,'');
+     if(hit)projectiles.push({hostile:true,due:time+flight,end:{x:p.x,y:p.y,z:p.z},damage});
+    }
+    e.cd=e.boss?1.65:2.5;e.special=false;if(mode!=='play')return;
    }}else if(e.engaged&&d<reach&&e.cd<=0){
-    e.wind=e.boss?.88:.68;e.special=e.boss&&e.hp<e.max*.55;if(e.special)toastWorld('守卫蓄力 · 拉开距离或冲刺',.9);
-    const windup=e.wind;
-    effects.warning(e.x,e.y+.06,e.z,reach+(e.special?2.4:0)+.8,
-     ()=>e.hp>0&&e.wind>0?1-e.wind/windup:null);
+    e.special=e.boss&&e.hp<e.max*.55;
+    const radius=reach+(e.special?2.4:0)+.8;
+    // Allow time to turn and accelerate out of the boss's expanding danger area.
+    e.windDuration=e.special?1.1+(radius-d)/JOG_SPEED:e.boss?.88:.68;
+    e.wind=e.windDuration;
+    if(e.special)toastWorld('守卫蓄力 · 离开警示范围',1.3);
+    effects.warning(e.x,e.y+.06,e.z,radius,
+     ()=>e.hp>0&&e.wind>0?1-e.wind/e.windDuration:null);
    }else if(e.engaged&&d>reach*.85&&d>0){
     vx=(p.x-e.x)/d;vz=(p.z-e.z)/d;moving=true;
    }else if(!e.engaged){
@@ -442,7 +601,9 @@ function animateUnits(dt){
   const desired=e.engaged?Math.atan2(p.x-e.x,p.z-e.z):moving?Math.atan2(vx,vz):e.dir;
   e.dir+=Math.atan2(Math.sin(desired-e.dir),Math.cos(desired-e.dir))*(1-Math.exp(-6*dt));
   e.y=Math.max(heightAt(e.x,e.z),WATER_Y-.28);e.root.position.set(e.x,e.y,e.z);e.root.rotation.y=e.dir;
-  e.shadow.position.set(e.x,e.y+.035,e.z);e.animate(time,e.stun?0:moving?1:0,e.wind>0?1-e.wind:0,e.flash>0?e.flash/.22:0);
+  const compression=impactScale(1-e.flash/.22,e.heavyImpact),width=1/Math.sqrt(compression);
+  e.root.scale.set(e.baseScale.x*width,e.baseScale.y*compression,e.baseScale.z*width);
+  e.shadow.position.set(e.x,e.y+.035,e.z);e.animate(time,e.stun?0:moving?1:0,e.wind>0?1-e.wind/e.windDuration:0,e.flash>0?e.flash/.22:0);
  }
 }
 function explore(){
@@ -487,7 +648,13 @@ function updateCamera(dt,instant=false){
  boomLength=cut?allowed:Math.min(allowed,T.MathUtils.damp(boomLength,allowed,9,dt));
  camEye.copy(offset).multiplyScalar(boomLength).add(camTarget);
  camera.position.copy(camEye);camera.position.y+=terrainLift*boomLength/d;
- camera.position.y=Math.max(camera.position.y,heightAt(camera.position.x,camera.position.z)+.26,WATER_Y+.3);camera.lookAt(camTarget);camera.updateMatrixWorld();cameraSnap=false;
+ camera.position.y=Math.max(camera.position.y,heightAt(camera.position.x,camera.position.z)+.26,WATER_Y+.3);camera.lookAt(camTarget);
+ if(cameraKick>0&&!instant&&!reducedEffects()){
+  // Apply an angular impulse after solving collisions so camera orbit and aim stay stable.
+  camera.rotateY(Math.cos(kickAge*61)*cameraKick*.12);
+  camera.rotateX(Math.sin(kickAge*83+.6)*cameraKick*.085);
+ }
+ camera.updateMatrixWorld();cameraSnap=false;
 }
 function setCaption(element,caption){
  if(element.textContent!==caption)element.textContent=caption;
@@ -499,7 +666,11 @@ function worldToHUD(el,x,y,z){
 }
 function updateMarkers(){
  const g=goal(),el=$('#marker');if(!g)el.hidden=true;else{worldToHUD(el,g.x,g.y+.55,g.z);setCaption(el.querySelector('span'),Math.round(gap(p,g))+' m')}
- let closest=null,min=16;for(const e of units){if(!e.hp)continue;const d=gap(p,e);if(d<min){min=d;closest=e}}
+ let closest=null,min=16;
+ for(const e of units){
+  if(!e.hp)continue;
+  const d=gap(p,e);if(d<min){min=d;closest=e}
+ }
  const tag=$('#enemy-label');if(!closest)tag.hidden=true;else{
   worldToHUD(tag,closest.x,closest.y+(closest.boss?4.8:2.55),closest.z);
   setCaption(tag.querySelector('b'),(closest.boss?CHAPTERS[closest.i].boss:CHAPTERS[closest.i].foe)+(closest.mark?' · '+ELEMENTS[closest.mark].name:''));tag.querySelector('s').style.width=closest.hp/closest.max*100+'%';
@@ -509,7 +680,7 @@ function hud(){
  const h=selectedHero(),g=goal(),i=state.tracked;
  $('#battle-name').textContent=h.name;$('#level').textContent='Lv. '+teamLevel();$('#health-text').textContent=Math.ceil(p.hp)+' / 180';
  $('.health i').style.width=(p.hp/180*100)+'%';$('.stamina i').style.width=p.stamina+'%';
- $('#travel-mode').textContent=({swim:'游泳',climb:'攀爬',glide:'滑翔',run:'疾跑'})[p.motion]||'';
+ $('#travel-mode').textContent=({swim:'游泳',climb:'攀爬',glide:'滑翔',run:'轻跑'})[p.motion]||'';
  $('#quest-title').textContent=g?CHAPTERS[i].name:'自由探索';$('#quest-type').textContent=g?'世界任务 · '+REGIONS[i].name:'星屿旅行';
  $('#quest-desc').textContent=g?g.task+' '+g.count+'　'+Math.round(gap(g,p))+' m':'寻找锚点与元素宝箱';
  for(const [a,t] of [['skill',p.cool[p.slot]>0?Math.ceil(p.cool[p.slot])+'s':''],['burst',p.energy[p.slot]<99.5?Math.floor(p.energy[p.slot])+'%':'']]){
@@ -535,33 +706,48 @@ function hud(){
  }
  updateMarkers();
 }
-function appearance(dt){
+function appearance(dt,realDt=dt){
  avatar.root.position.set(p.x,p.y,p.z);
  avatar.root.rotation.set(0,p.yaw,turnLean,'YXZ');
  const blocked=(p.motion==='walk'||p.motion==='run')&&travelSpeed<.10;
- avatar.animate(blocked?'idle':p.motion,time,p.speed||1,travelSpeed,footSlope);
+ const motion=swing?(swing.kind==='attack'?'attack':'cast'):blocked?'idle':p.motion;
+ avatar.setWeaponDrawn(weaponDrawn(),motionPreference.matches);
+ avatar.updateWeapon(realDt);
+ avatar.animate(motion,time,p.speed||1,travelSpeed,footSlope,swing);
  wingOpen=T.MathUtils.damp(wingOpen,p.glide?1:0,15,dt);
  glider.visible=wingOpen>.065;
  if(glider.visible)glider.userData.pose(time,wingOpen);
  glider.position.set(p.x,p.y+1.55*avatar.root.scale.y,p.z);glider.rotation.set(-.08,p.yaw,0,'YXZ');
  playerShadow.position.set(p.x,heightAt(p.x,p.z)+.042,p.z);playerShadow.visible=!swimming;playerShadow.scale.setScalar(clamp(1-(p.y-playerShadow.position.y)*.035,.45,1));
  for(const a of relics){if(a.root.visible&&gap(p,a)<(a.kind==='landmark'?360:65))a.animate(time,a.active)}
- updatePort(time);land.update(time,p.x,p.z);updateCamera(dt);effects.advance(dt,camera,game.clientWidth,game.clientHeight);
+ updatePort(time);land.update(time,p.x,p.z);updateCamera(realDt);effects.advance(dt,camera,game.clientWidth,game.clientHeight);
+ kickAge+=realDt;cameraKick*=Math.exp(-18*realDt);
+ if(cameraKick<.001||reducedEffects())cameraKick=0;
  if(time>toastUntil&&toastUntil>0){$('#world-toast').textContent='';toastUntil=0}
  if(time>arrivalUntil&&arrivalUntil>0){$('#arrival').hidden=true;arrivalUntil=0}
  if(time>burstUntil&&burstUntil>0){$('#burst-cut').hidden=true;burstUntil=0}
 }
 function tick(dt){
- time+=dt;playerStep(dt);if(mode!=='play')return;animateUnits(dt);if(mode!=='play')return;explore();
+ time+=dt;playerStep(dt);if(mode!=='play')return;advanceCombat(dt);if(mode!=='play')return;animateUnits(dt);if(mode!=='play')return;explore();
  storeClock+=dt;if(storeClock>2){storeClock=0;confirmWorld()}
 }
 function loop(t){
  if(mode==='off'){frame=0;return}
  const elapsed=clamp((t-stamp)/1000,.001,.21);stamp=t;
  if(mode==='play'){
-  if(hitStop>0)hitStop-=elapsed;
-  else{const steps=Math.max(1,Math.ceil(elapsed/.028));for(let j=0;j<steps&&mode==='play';j++)tick(elapsed/steps)}
-  appearance(elapsed);uiClock+=elapsed;if(uiClock>.12){uiClock=0;hud()}else updateMarkers();
+  let remaining=elapsed,simulated=0;
+  while(remaining>1e-6&&mode==='play'){
+   if(hitStop>0){
+    const hold=Math.min(remaining,hitStop);
+    hitStop-=hold;remaining-=hold;
+    continue;
+   }
+   const step=Math.min(remaining,1/60);
+   tick(step);simulated+=step;remaining-=step;
+   // Present the actual contact pose even when a slow frame has more substeps.
+   if(hitStop>0)break;
+  }
+  appearance(simulated,elapsed);uiClock+=elapsed;if(uiClock>.12){uiClock=0;hud()}else updateMarkers();
   land.mirror?.render(renderer,camera,time,!constrained&&save.graphics!=='fast');
   renderer.render(scene,camera);
   frameMean=frameMean*.95+elapsed*.05;adaptClock+=elapsed;

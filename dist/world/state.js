@@ -16,7 +16,7 @@ export function loadWorld(legacy){
  });
  const base=(!raw&&zone>0)?{x:REGIONS[zone].anchor[0],z:REGIONS[zone].anchor[1]+4}:SPAWN;
  const p={x:number(raw?.p?.x,-208,208,base.x),z:number(raw?.p?.z,-208,208,base.z),y:0,vy:0,yaw:number(raw?.p?.yaw,-100,100,Math.PI),hp:number(raw?.p?.hp,1,180,180),stamina:100,
- slot:number(raw?.p?.slot,0,3,0)|0,energy:Array.from({length:4},(_,i)=>number(raw?.p?.energy?.[i],0,100,65)),cool:[0,0,0,0],ground:true,glide:false,motion:'idle',speed:0,invul:0,attack:0,attackCD:0,cast:false,dash:0,dashCD:0,shield:0,combo:0};
+ slot:number(raw?.p?.slot,0,3,0)|0,energy:Array.from({length:4},(_,i)=>number(raw?.p?.energy?.[i],0,100,65)),cool:[0,0,0,0],ground:true,glide:false,motion:'idle',speed:0,invul:0,shield:0};
  const anchors=bools(raw?.anchors,4);anchors[0]=true;regions.forEach((r,i)=>{if(r.sealed)anchors[i+1]=true});
  return {p,regions,anchors,tracked:zone,yaw:number(raw?.yaw,-100,100,.13),pitch:number([.105,.23].includes(raw?.pitch)?undefined:raw?.pitch,-.25,1,.56),zoom:number(raw?.zoom===6.8?undefined:raw?.zoom,3.3,11,9.8),visited:bools(raw?.visited,3),lastAnchor:number(raw?.lastAnchor,0,3,0)|0};
 }

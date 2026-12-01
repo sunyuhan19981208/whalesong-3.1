@@ -121,9 +121,20 @@ function makeSlime(model,boss) {
     squish.orb([side*.54,.31,-.42],[.11,.052,.065],'#46cddf','metal');
   }
   squish.jewel([0,.9,-.12],[.096,.16,.1],'#c5feff','light');
-  if(boss) for(let i=0;i<5;i++){
-    const a=i*TAU/5;
-    squish.jewel([.38*Math.cos(a),1.02,.32*Math.sin(a)],[.08,.19,.08],'#e9b461','metal',[0,0,.16*Math.cos(a)]);
+  if(boss){
+    // The tide spirit's crown is the crest of a breaking wave.
+    squish.ring([0,1.02,-.10],.37,.087,'#e9be70','metal',[Math.PI/2,0,0]);
+    for(let i=0;i<7;i++){
+      const a=i*TAU/7, x=.36*Math.cos(a),z=-.1+.36*Math.sin(a);
+      squish.beam([x,1.02,z],[x*1.15,1.14,z],.058,.026,'#e9b461','metal',5);
+      squish.jewel([x*1.15,1.17,z],[.044,.089,.04],'#bcfff3','light');
+    }
+    for(const side of [-1,1]){
+      const fin=[[side*.53,.33,.18],[side*.91,.40,.02],[side*1.12,.72,-.24],[side*.85,.63,-.32],[side*.65,.59,-.33]];
+      for(let i=1;i<fin.length-1;i++)squish.face(fin[0],fin[i],fin[i+1],i%2?'#299eaf':'#6ad7d2','metal');
+      squish.beam(fin[0],fin[1],.046,.025,'#a3e8dc','metal',5);
+      squish.beam(fin[1],fin[2],.025,.002,'#a3e8dc','metal',5);
+    }
   }
   return (t,move,wind,hit)=>{
     const bounce=Math.abs(Math.sin(t*(move?5.7:2.1)));
@@ -157,6 +168,16 @@ function makeSentry(model,boss) {
   if(boss){
     core.ring([0,.21,-.25],.87,.052,'#c9904d');
     core.ring([0,.21,-.25],.76,.023,'#ffd680','light');
+    for(let i=0;i<12;i++){
+      const a=i*TAU/12, radius=i%3===0?1.12:.99;
+      core.beam([.84*Math.sin(a),.21+.84*Math.cos(a),-.25],
+        [radius*Math.sin(a),.21+radius*Math.cos(a),-.25],i%3===0?.067:.034,.006,'#ddac67','metal',4);
+    }
+    for(const [i,wing] of wings.entries()){
+      const side=i===0?-1:1;
+      wing.beam([side*.34,.27,-.05],[side*.82,.77,-.14],.105,.05,'#8e6950','metal',4);
+      wing.beam([side*.82,.77,-.14],[side*.93,1.06,-.2],.05,.003,'#f3c17c','metal',4);
+    }
   }
   return (t,move,wind,hit)=>{
     hover.head.position.y=1.29+Math.sin(t*2.4)*.12+wind*.18;
@@ -194,6 +215,17 @@ function makeDragon(model,boss) {
     wing.beam(root,wrist,.095,.066,edge,'metal',6);
     wing.beam(wrist,tip,.06,.004,violet,'metal',5);
     wing.beam(wrist,point(.72,.9,.02),.056,.002,shine,'metal',5);
+    if(boss){
+      // Luminescent veins form a broken constellation across the moving membrane.
+      const stars=[point(.73,.55,-.38),point(.85,.46,-.55),point(1,.58,-.58),point(1.15,.61,-.64)];
+      stars.forEach((star,i)=>{
+        wing.jewel(star,[.023,.031,.019],shine,'light');
+        if(i)wing.beam(stars[i-1],star,.009,.006,violet,'light',4);
+      });
+      head.beam([side*.19,1.71,.34],[side*.51,1.88,-.07],.102,.058,'#584565','metal',6);
+      head.beam([side*.51,1.88,-.07],[side*.65,2.18,-.36],.058,.004,shine,'metal',5);
+      head.face([side*.19,1.55,.28],[side*.51,1.88,-.07],[side*.58,1.48,-.35],edge,'metal');
+    }
     for(const z of [.32,-.50]){
       const leg=model.part(torso.head,[side*.28,.88,z]);legs.push(leg);
       leg.beam([0,.02,0],[side*.145,-.36,z>0?.12:-.2],.135,.102,scale,'stone',7);

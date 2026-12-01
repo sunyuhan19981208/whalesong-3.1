@@ -1,4 +1,6 @@
 import * as T from './three.module.min.js';
+import {WALK_SPEED,JOG_SPEED,jogBlend} from './actor-stride.js';
+import {createCombatPose,createWeaponSocket} from './combat-pose.js';
 import {portraits,fitHeadwear} from './portrait-designs.js';
 import {facialPaint} from './avatar-colors.js';
 import {applyPaint,dressShader,tailorAvatar} from './character-atelier.js';
@@ -568,9 +570,11 @@ export function createAvatar(input='deepseek'){
     stroke(b,[[-.04,-.158,.060],[-.04,-.031,.06],[.057,-.031,.06]],.004,gold);
     gem(b,[.013,-.094,.063],[.018,.026,.004],gold);
   }
-  if(characterIs('claude','glm'))book(hands[0]);
+  const weaponSocket=createWeaponSocket(hands[0]);
+  const signature=joint(characterIs('doubao','claude','glm')?hands[0]:hands[1],'Signature accessory');
+  if(characterIs('claude','glm'))book(signature);
   if(id==='qwen'){
-    const b=hands[1],v=[[0,-.045,.025]],indices=[];
+    const b=signature,v=[[0,-.045,.025]],indices=[];
     for(let i=0;i<=12;i++){
       const a=-.93+i/12*1.86,r=.167;
       v.push([Math.sin(a)*r,-.045+Math.cos(a)*r,.033+(i%2)*.012]);if(i)indices.push(0,i,i+1);
@@ -579,11 +583,11 @@ export function createAvatar(input='deepseek'){
     for(let i=0;i<=12;i+=2)stroke(b,[v[0],v[i+1]],.0038,gold);
   }
   if(id==='kimi'){
-    const b=hands[1];stroke(b,[[0,-.236,.01],[0,-.043,.01],[0,.122,.01]],.011,'#c0c2cb');
+    const b=signature;stroke(b,[[0,-.236,.01],[0,-.043,.01],[0,.122,.01]],.011,'#c0c2cb');
     for(let i=0;i<5;i++)oval(b,[.010,-.16+i*.044,.013],[.007,.007,.006],gold);
   }
   if(id==='grok'){
-    const b=hands[1];stroke(b,[[0,-.49,.015],[0,-.12,.015],[0,.21,.015]],.018,'#533e47');
+    const b=signature;stroke(b,[[0,-.49,.015],[0,-.12,.015],[0,.21,.015]],.018,'#533e47');
     const top=.184;
     for(const d of [-1,1]){
       const v=[[0,top+.013,.015],[d*.134,top+.139,.015],[d*.141,top+.075,.030],[d*.081,top,.032],[d*.143,top-.087,.027],[d*.139,top-.143,.014],[0,top-.017,.014]];
@@ -592,11 +596,11 @@ export function createAvatar(input='deepseek'){
     }
   }
   if(id==='minimax'){
-    const b=hands[1];oval(b,[0,-.079,.052],[.056,.055,.051],'#f1bca9');
+    const b=signature;oval(b,[0,-.079,.052],[.056,.055,.051],'#f1bca9');
     for(let i=0;i<5;i++){const t=i/4;stroke(b,[[.010,-.065,.077],[.008+Math.cos(t*3.9)*.044,-.056+.040*Math.sin(t*3.9),.082],[-.021,-.101,.06]],.0035,light);}
   }
   if(id==='doubao'){
-    const b=hands[0];oval(b,[0,-.045,.066],[.091,.092,.071],outline);oval(b,[0,-.046,.113],[.066,.062,.045],skin);
+    const b=signature;oval(b,[0,-.045,.066],[.091,.092,.071],outline);oval(b,[0,-.046,.113],[.066,.062,.045],skin);
     for(const d of [-1,1])oval(b,[d*.023,-.039,.156],[.006,.008,.004],outline);
   }
   const waistRibbons=[];
@@ -668,37 +672,127 @@ export function createAvatar(input='deepseek'){
   const fromPose=animated.map(()=>new T.Quaternion()),fromHips=new T.Vector3();
   let lastMotion='idle',lastTime=NaN,stridePhase=0,blendAge=1,motionAge=0;
 
-  const footTarget=new T.Vector3(), pelvisInverse=new T.Quaternion();
+  const footTarget=new T.Vector3(), pelvisInverse=new T.Quaternion(), shinOrientation=new T.Quaternion();
+  const shoeAngles=new T.Euler(0,0,0,'ZXY');
+  const feet=[{},{}];
   const thighLength=Math.hypot(.46,.008), shinLength=Math.hypot(.457,.012);
   // These bind offsets describe the actual knees and ankles modeled above.
   const thighRest=Math.atan2(-.008,.46),shinRest=Math.atan2(.012,.457);
-  let landingAge=1,blendDuration=.16;
-  function animate(mode='idle',time=0,amount=1,groundSpeed,slope){
+  // Ellipsoid extents of the shoe upper and outsole, measured at the ankle.
+  // Rolling from heel to toe preserves contact even when the sole is tilted.
+  function ankleClearance(pitch){
+    const c=Math.cos(pitch),s=Math.sin(pitch);
+    const upper=.056*c+.046*s+Math.hypot(.069*Math.cos(pitch+.05),.132*Math.sin(pitch+.05));
+    const outsole=.090*c+.049*s+Math.hypot(.027*c,.131*s);
+    const heel=.089*c-.034*s+Math.hypot(.032*Math.cos(pitch+.04),.037*Math.sin(pitch+.04));
+    return Math.max(upper,outsole,heel);
+  }
+  function setFoot(i,x,z,lift,pitch,gradeX,gradeZ,yaw){
+    const foot=feet[i];
+    foot.x=x;foot.z=z;
+    foot.y=x*gradeX+z*gradeZ+lift+ankleClearance(pitch)*Math.hypot(1,gradeX,gradeZ);
+    foot.pitch=pitch-Math.atan(gradeZ);foot.bank=Math.atan(gradeX);foot.yaw=yaw;
+  }
+  function plantFeet(){
+    // Keep both ankle targets inside the leg span, including the trailing foot
+    // on a downhill step. Lowering the pelvis prevents a straight knee pop.
+    for(let i=0;i<2;i++){
+      const foot=feet[i],span=thighLength+shinLength-.006;
+      footTarget.copy(legs[i].position).applyQuaternion(hips.quaternion);
+      const dx=foot.x-hips.position.x-footTarget.x,dz=foot.z-hips.position.z-footTarget.z;
+      const maxHeight=foot.y-footTarget.y+Math.sqrt(Math.max(.04,span*span-dx*dx-dz*dz));
+      hips.position.y=Math.min(hips.position.y,maxHeight);
+    }
+    pelvisInverse.copy(hips.quaternion).invert();
+    for(let i=0;i<2;i++)placeFoot(i,feet[i]);
+  }
+  function placeFoot(i,foot){
+    const {x,y,z}=foot;
+    const leg=legs[i],knee=knees[i],ankle=ankles[i];
+    footTarget.set(x,y,z).sub(hips.position).applyQuaternion(pelvisInverse).sub(leg.position);
+    const vertical=Math.hypot(footTarget.x,footTarget.y);
+    const length=T.MathUtils.clamp(Math.hypot(vertical,footTarget.z),.20,thighLength+shinLength-.0001);
+    const thighAngle=Math.atan2(-footTarget.z,vertical)-Math.acos(T.MathUtils.clamp((thighLength**2+length**2-shinLength**2)/(2*thighLength*length),-1,1));
+    const bend=Math.acos(T.MathUtils.clamp((length**2-thighLength**2-shinLength**2)/(2*thighLength*shinLength),-1,1));
+    leg.rotation.set(thighAngle-thighRest,0,Math.atan2(footTarget.x,-footTarget.y),'ZXY');
+    knee.rotation.x=bend+thighRest-shinRest;
+    shinOrientation.copy(hips.quaternion).multiply(leg.quaternion).multiply(knee.quaternion).invert();
+    ankle.quaternion.setFromEuler(shoeAngles.set(foot.pitch,foot.yaw,foot.bank,'ZXY')).premultiply(shinOrientation);
+  }
+  let landingAge=1,blendDuration=.16,lastAction;
+  const sampleCombat=createCombatPose();
+  const rearPlant=new T.Vector3(),leadPlant=new T.Vector3(),localRear=new T.Vector3(),localLead=new T.Vector3();
+  let leadLanded=false,rearStepStart=-1,rearLanded=false;
+  function swordFootwork(action,shift,gradeX,gradeZ){
+    const thrust=action.combo===2,progress=action.progress,contact=action.contact??.42;
+    const leadTouch=contact*(thrust?.57:.72);
+    const leadStep=T.MathUtils.smoothstep(progress,.025,leadTouch);
+    const reach=(thrust?.23:.115)*leadStep;
+    if(!leadLanded&&progress>=leadTouch){
+      leadPlant.set(-.17,0,.135+reach);root.localToWorld(leadPlant);leadLanded=true;
+    }
+    localRear.copy(rearPlant);root.worldToLocal(localRear);
+    const drift=Math.hypot(localRear.x-.17,localRear.z+.145);
+    if(leadLanded&&rearStepStart<0&&(drift>.32||(progress>=contact&&drift>.10))){
+      rearStepStart=progress;
+    }
+    let follow=0;
+    if(rearStepStart>=0&&!rearLanded){
+      const t=T.MathUtils.clamp((progress-rearStepStart)/.49,0,1);
+      follow=t*t*(3-2*t);
+      localRear.x=T.MathUtils.lerp(localRear.x,.17,follow);
+      localRear.z=T.MathUtils.lerp(localRear.z,-.145,follow);
+      if(t>=1){
+        rearPlant.set(localRear.x,0,localRear.z);root.localToWorld(rearPlant);rearLanded=true;
+      }
+    }
+    const toeOff=Math.sin(Math.PI*follow);
+    setFoot(1,localRear.x,localRear.z,.125*toeOff,.20*toeOff+.10*Math.max(0,shift),gradeX,gradeZ,.16);
+    // The front foot carries the moving body while the trailing foot catches up.
+    // Keep its contact point in world space until weight is back on the rear foot.
+    const recoveryStart=Math.max(.73,rearStepStart>=0?rearStepStart+.49:0);
+    const recover=recoveryStart<1?T.MathUtils.smoothstep(progress,recoveryStart,1):0;
+    if(leadLanded){
+      localLead.copy(leadPlant);root.worldToLocal(localLead);
+    }else localLead.set(-.17,0,.135+reach);
+    const lift=.067*Math.sin(Math.PI*leadStep)+.042*Math.sin(Math.PI*recover);
+    setFoot(0,T.MathUtils.lerp(localLead.x,-.17,recover),T.MathUtils.lerp(localLead.z,.135,recover),
+      lift,-.12*Math.sin(Math.PI*leadStep),gradeX,gradeZ,-.045);
+  }
+  function animate(mode='idle',time=0,amount=1,groundSpeed,slope,action){
     const t=Number.isFinite(time)?time:0,w=T.MathUtils.clamp(Number.isFinite(amount)?amount:1,0,1);
     const run=mode==='run',walk=mode==='walk'||run,swim=mode==='swim',climb=mode==='climb',glide=mode==='glide',jump=mode==='jump',attack=mode==='attack',cast=mode==='cast';
     const skipped=!Number.isFinite(lastTime)||t<lastTime||t-lastTime>.5;
     const dt=skipped?0:t-lastTime;lastTime=t;
-    if(mode!==lastMotion){
+    const combat=action&&sampleCombat(action);
+    const wasStriding=lastMotion==='walk'||lastMotion==='run';
+    if((mode!==lastMotion&&!(walk&&wasStriding))||action?.serial!==lastAction){
       if(!skipped && (lastMotion==='jump'||lastMotion==='glide') && (walk||mode==='idle'))landingAge=0;
       if(walk && lastMotion==='idle')stridePhase=0;
       const wasGround=lastMotion==='idle'||lastMotion==='walk'||lastMotion==='run';
       blendDuration=(wasGround||landingAge===0)&&(walk||mode==='idle')?.26:.16;
       animated.forEach((node,i)=>fromPose[i].copy(node.quaternion));fromHips.copy(hips.position);
-      blendAge=skipped?1:0;motionAge=0;lastMotion=mode;
+      if(combat){
+        blendDuration=.065;
+        ankles[1].getWorldPosition(rearPlant);
+        leadLanded=false;rearStepStart=-1;rearLanded=false;
+      }
+      blendAge=skipped?1:0;motionAge=0;lastAction=action?.serial;
     }
+    lastMotion=mode;
     // The explorer moves in world units. The model viewer supplies only effort,
     // so its in-place preview uses a comfortable walking or jogging pace.
-    const speed=walk?T.MathUtils.clamp((Number.isFinite(groundSpeed)?groundSpeed:(run?4.6:1.65)*w)/Math.max(.01,root.scale.y),0,16):0;
+    const speed=walk?T.MathUtils.clamp((Number.isFinite(groundSpeed)?groundSpeed:(run?JOG_SPEED:WALK_SPEED)*w)/Math.max(.01,root.scale.y),0,16):0;
     const gradeX=Number.isFinite(slope?.x)?slope.x:0;
     const gradeZ=Number.isFinite(slope?.z)?slope.z:0;
     const energy=T.MathUtils.smoothstep(speed,0,1.2);
-    const jog=T.MathUtils.smoothstep(speed,2.25,7.7);
-    const cadence=(.68+.43*Math.sqrt(speed))*energy;
+    const jog=jogBlend(speed),sprint=T.MathUtils.smoothstep(speed,JOG_SPEED,10.5);
+    const cadence=Math.min(2.48,.73+(.51-.044*jog)*Math.sqrt(speed)+.14*sprint)*energy;
     const stride=cadence>0?speed/cadence:0;
     // Keep the stance foot traveling back at the same speed as the pelvis
     // moves forward. Faster running shortens ground contact to keep each leg
     // within reach, with flight between contacts.
-    const duty=Math.min(.61-.21*jog,1.02/Math.max(.01,stride));
+    const duty=Math.min(.60-.17*jog,(.78+.23*jog)/Math.max(.01,stride));
     const f=walk?TAU*cadence:swim?5.0:climb?5.5:7.15;
     stridePhase+=dt*f;blendAge+=dt;motionAge+=dt;landingAge+=dt;
     const p=stridePhase,s=Math.sin(p),c=Math.cos(p);
@@ -708,31 +802,34 @@ export function createAvatar(input='deepseek'){
     const blink=blinkCycle<.18?Math.sin(Math.PI*blinkCycle/.18)**1.7:0;
     gaze.scale.y=(1-.965*blink)*(attack?.91:1);
     gaze.position.y=eyeLine-.006*blink;gaze.position.z=.0015*blink;
-    hips.position.y=1.07+(walk?(-.066-.108*jog+(.045-.089*jog)*bounce)*energy:swim?.03*Math.sin(p):.008*Math.sin(t*2.28))-.075*landing;
-    hips.rotation.set(swim?.87:glide?.19:jump?-.07:walk?.043*jog:0,
+    hips.position.y=1.07+(walk?(-.057-.039*jog-.024*sprint-.29*Math.abs(gradeZ)-.04*Math.abs(gradeX)+(.017-.047*jog)*bounce)*energy:swim?.03*Math.sin(p):.008*Math.sin(t*2.28))-.075*landing;
+    hips.rotation.set(swim?.87:glide?.19:jump?-.07:walk?.033*jog+.016*sprint:0,
       walk?.068*Math.cos(p)*energy:0,walk?-.035*support*energy:0);
-    torso.rotation.set(walk?.022+.135*jog:swim?.14:climb?-.085:0,walk?-.148*Math.cos(p-.18)*energy:0,walk?.046*support*energy:0);
-    hips.position.x=walk?-.027*support*energy:.014*Math.sin(t*.82);
+    torso.rotation.set(walk?.022+.053*jog+.070*sprint:swim?.14:climb?-.085:0,walk?-.120*Math.cos(p-.22)*energy:0,walk?.048*Math.cos(p-Math.PI*duty-.21)*energy:0);
+    hips.position.x=walk?-.025*support*energy:.014*Math.sin(t*.82);
+    hips.position.z=0;
     if(mode==='idle'){
       hips.rotation.z=-.034+.015*Math.sin(t*.91);
       torso.rotation.z=.032;torso.rotation.y=-.065+.018*Math.sin(t*.67);
     }
-    animateCloth(t,p,walk?(run?.96:.49)*w:0,swim||glide?.85:jump?.3:0,attack||cast?1:0);
-    head.rotation.set(swim?-.64:glide?-.15:run?-.09:.018*Math.cos(t*2.1),.036*Math.sin(t*(walk?3.6:.87)),.024*Math.sin(t*1.34));
-    mane.rotation.set(run?-.17+.065*c:swim?-.47+.08*s:glide?-.32:-.035+.028*Math.sin(t*2.1),.038*Math.sin(t*2),.022*Math.cos(t*2.2));
-    skirt.rotation.set(run?-.10-.045*Math.abs(c):swim?-.25:glide?-.17:0,walk?.051*s:0,.024*Math.sin(walk?p:t*1.9));
-    tail.rotation.set(-.067+.10*Math.sin(t*(walk?4:2.1)),.11*Math.sin(t*(walk?4:1.7)),.058*Math.sin(t*2));
+    animateCloth(t,p,walk?(.49+.47*jog)*energy:0,swim||glide?.85:jump?.3:0,attack||cast?1:0);
+    const trail=Math.cos(p-Math.PI*duty-.33)*energy;
+    head.rotation.set(swim?-.64:glide?-.15:walk?-.036*jog-.027*sprint+.010*bounce*energy:.018*Math.cos(t*2.1),
+      walk?.041*trail:.036*Math.sin(t*.87),walk?-.016*trail:.024*Math.sin(t*1.34));
+    mane.rotation.set(walk?-.035-.085*jog+.045*trail*jog:swim?-.47+.08*s:glide?-.32:-.035+.028*Math.sin(t*2.1),
+      walk?-.034*trail:.038*Math.sin(t*2),walk?.022*Math.sin(p-.42)*energy:.022*Math.cos(t*2.2));
+    skirt.rotation.set(walk?-.072*jog-.035*jog*Math.abs(c):swim?-.25:glide?-.17:0,walk?.051*s:0,.024*Math.sin(walk?p:t*1.9));
+    tail.rotation.set(-.067+.10*Math.sin(walk?p-.30:t*2.1),.11*Math.sin(walk?p-.61:t*1.7),.058*Math.sin(walk?p-.88:t*2));
     for(let i=0;i<waistRibbons.length;i++){
       const r=waistRibbons[i],d=i===0?-1:1;
-      r.rotation.set((run?.29:.06)+.06*Math.sin(t*(run?7:2.1)+i),d*.09*Math.sin(t*2+i),d*.095*Math.sin(t*2.1+i));
+      r.rotation.set(.06+.21*jog+.06*Math.sin((walk?p-.52:t*2.1)+i),d*.09*Math.sin((walk?p-.34:t*2)+i),d*.095*Math.sin((walk?p-.68:t*2.1)+i));
     }
     if(familiar){
-      const tide=t*(run?3.3:1.8);
+      const tide=walk?p-.38:t*1.8;
       familiar.position.set(.60+.071*Math.sin(t*.81),1.54+.09*Math.sin(tide),.13+.10*Math.cos(t*.93));
       familiar.rotation.set(.13*Math.cos(tide),.75+.43*Math.sin(t*.72),.12*Math.cos(tide));
     }
     equipment.rotation.set(.025*Math.sin(t*2),.012*Math.sin(t),.035*Math.sin(t*2.2));
-    pelvisInverse.copy(hips.quaternion).invert();
     for(let i=0;i<2;i++){
       const d=i===0?-1:1,st=s*d,phase=p+i*Math.PI;
       const leg=legs[i],knee=knees[i],ankle=ankles[i],arm=arms[i],elbow=elbows[i],hand=hands[i];
@@ -750,7 +847,7 @@ export function createAvatar(input='deepseek'){
           const u=cycle/duty;
           forward=reach-stride*cycle;
           // Brief heel contact, flat midstance, then roll over the ball of the foot.
-          sole=energy*(-.24*(1-T.MathUtils.smoothstep(u,0,.23))+.61*T.MathUtils.smoothstep(u,.63,1));
+          sole=energy*((-.24+.14*jog)*(1-T.MathUtils.smoothstep(u,0,.23))+(.61-.065*jog)*T.MathUtils.smoothstep(u,.63,1));
         }else{
           const u=(cycle-duty)/(1-duty),remaining=1-u;
           const arc=Math.sin(Math.PI*u);
@@ -758,23 +855,15 @@ export function createAvatar(input='deepseek'){
           // through with knee flexion and toe clearance.
           forward=reach*(2*u*u*(3-2*u)-1)
             +stride*(1-duty)*(remaining*Math.exp(-remaining/.060)-u*Math.exp(-u/.060));
-          lift=(.13+.24*jog)*energy*arc*arc*(1.38-.75*u);
-          sole=energy*(.61*(1-T.MathUtils.smoothstep(u,0,.46))-.24*T.MathUtils.smoothstep(u,.55,1));
+          lift=(.095+.107*jog+.056*sprint)*energy*arc*arc*(1.35-.65*u);
+          sole=energy*((.61-.065*jog)*(1-T.MathUtils.smoothstep(u,0,.46))-(.24-.14*jog)*T.MathUtils.smoothstep(u,.55,1));
         }
-        const footX=d*.113;
-        const groundOffset=T.MathUtils.clamp(gradeX*footX+gradeZ*forward,-.15,.15);
-        const ankleHeight=.118+groundOffset+lift+Math.sin(Math.abs(sole))*(sole>0?.15:.072);
-        footTarget.set(footX,ankleHeight,forward).sub(hips.position).applyQuaternion(pelvisInverse).sub(leg.position);
-        const vertical=Math.hypot(footTarget.x,footTarget.y);
-        const length=T.MathUtils.clamp(Math.hypot(vertical,footTarget.z),.20,thighLength+shinLength-.0001);
-        const thighAngle=Math.atan2(-footTarget.z,vertical)-Math.acos(T.MathUtils.clamp((thighLength**2+length**2-shinLength**2)/(2*thighLength*length),-1,1));
-        const bend=Math.acos(T.MathUtils.clamp((length**2-thighLength**2-shinLength**2)/(2*thighLength*shinLength),-1,1));
-        leg.rotation.set(thighAngle-thighRest,0,Math.atan2(footTarget.x,-footTarget.y),'ZXY');
-        knee.rotation.x=bend+thighRest-shinRest;
-        ankle.rotation.x=sole-leg.rotation.x-knee.rotation.x-hips.rotation.x;
-        const armSwing=Math.cos(phase-.22)*(.33+.43*jog)*energy;
-        arm.rotation.set(armSwing-.045,0,d*(.16+.055*jog+.022*Math.sin(phase)));
-        elbow.rotation.set(-.18-energy*(.15+.63*jog)+armSwing*.30,0,d*.035);
+        setFoot(i,d*.113,forward,lift,sole,gradeX,gradeZ,d*.055);
+        const carrying=i===0;
+        const armSwing=Math.cos(phase-Math.PI*duty*.65-.09)*(.35+(carrying?.15:.27)*jog+.18*sprint)*energy;
+        arm.rotation.set(armSwing-.045-.034*jog,-d*.045*jog,d*(.16+.034*jog+.022*Math.sin(phase)));
+        elbow.rotation.set(-.18-energy*(.15+(carrying?.41:.59)*jog)+armSwing*.30,0,d*.035);
+        hand.rotation.y=d*(.08+.047*Math.cos(phase-.52)*jog);
         hand.rotation.z=d*(.05+.055*Math.sin(phase-.54)*energy);
       }
       if(mode==='idle'){
@@ -788,16 +877,44 @@ export function createAvatar(input='deepseek'){
       if(swim){arm.rotation.set(-.93+.81*Math.sin(phase),d*.31,d*(.55+.26*Math.cos(phase)));elbow.rotation.x=-.44-.26*Math.cos(phase);leg.rotation.x=.26*Math.sin(phase);knee.rotation.x=.23+.2*Math.cos(phase);}
       if(climb){arm.rotation.set(-2.17+.47*st,0,d*.18);elbow.rotation.x=-.45+.21*st;leg.rotation.x=-.35-.43*st;knee.rotation.x=.62+.40*st;}
     }
-    if(attack){
+    if(walk)plantFeet();
+    if(attack&&!combat){
       const hit=Math.sin(Math.min(1,motionAge/.36)*Math.PI*.76)**1.3;
       torso.rotation.y=.68-hit*1.35;torso.rotation.x=.12*hit;
       arms[1].rotation.set(-.51-1.28*hit,-.7+.95*hit,.75-.71*hit);elbows[1].rotation.x=-.72+.59*hit;
       arms[0].rotation.set(.18,0,-.45);legs[0].rotation.x=-.27;legs[1].rotation.x=.19;
     }
-    if(cast){
+    if(cast&&!combat){
       const wave=Math.sin(Math.min(1,motionAge/.66)*Math.PI*.64)*(.93+.07*Math.cos(motionAge*5));
       torso.rotation.x=-.096;head.rotation.x=-.06;skirt.rotation.z=.04*Math.sin(t*4);
       for(let i=0;i<2;i++){const d=i===0?-1:1;arms[i].rotation.set(-1.01-wave*.23,0,d*.48);elbows[i].rotation.x=-.49-wave*.27;hands[i].rotation.z=-d*.27;}
+    }
+    if(combat){
+      const [pitch,twist,bank]=combat,crouch=combat[15],shift=combat[16];
+      const thrust=action.kind==='attack'&&action.melee&&action.combo===2;
+      hips.position.set(-.071*shift,1.021-.159*crouch,(thrust?.13:.094)*shift);
+      const contact=action.contact??.42,progress=action.progress;
+      const step=T.MathUtils.smoothstep(progress,.04,contact);
+      const recover=T.MathUtils.smoothstep(progress,contact+.16,1);
+      const lead=(thrust?.235:.115)*step*(1-recover);
+      const lift=Math.sin(Math.PI*step)*.065+Math.sin(Math.PI*recover)*.034;
+      hips.rotation.set(pitch*.26,twist*.31,bank*.36);
+      torso.rotation.set(pitch*.74,twist*.69,bank*.64);
+      head.rotation.set(-pitch*.57,-twist*.60,-bank*.78);
+      skirt.rotation.set(.09*crouch,-twist*.14,-bank*.26);
+      mane.rotation.set(-pitch*.22,-twist*.19,-bank*.22);
+      for(let i=0;i<2;i++){
+        const d=i?1:-1,k=i?9:3;
+        arms[i].rotation.set(combat[k],combat[k+1],d*combat[k+2],'YXZ');
+        elbows[i].rotation.set(combat[k+3],0,0);
+        hands[i].rotation.set(combat[k+4],combat[k+5],d*.07,'YXZ');
+      }
+      if(action.melee&&action.kind==='attack')swordFootwork(action,shift,gradeX,gradeZ);
+      else{
+        setFoot(0,-.17,.135+lead,lift,-.12*Math.sin(Math.PI*step),gradeX,gradeZ,-.045);
+        setFoot(1,.17,-.145,0,.19*Math.max(0,shift),gradeX,gradeZ,.16);
+      }
+      plantFeet();
     }
     if(blendAge<blendDuration){
       const u=blendAge/blendDuration,k=u*u*(3-2*u);
@@ -806,5 +923,5 @@ export function createAvatar(input='deepseek'){
     }
   }
   animate('idle',0,1);
-  return {root,animate,dispose:release};
+  return {root,animate,weaponSocket,setSignatureVisible(on){signature.visible=on;},dispose:release};
 }

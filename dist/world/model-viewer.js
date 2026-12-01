@@ -1,13 +1,16 @@
 import * as T from './three.module.min.js';
 import {loadGameAvatar} from './game-avatar.js';
 
+import {JOG_SPEED,WALK_SPEED} from './actor-stride.js';
+import {attackProfile} from './combat.js';
+
 const css = document.createElement('link');
 css.rel = 'stylesheet';
 css.href = new URL('./model-viewer.css', import.meta.url);
 document.head.append(css);
 
 const clamp = T.MathUtils.clamp;
-const motions = {idle:'待机', run:'奔跑', cast:'施法'};
+const motions = {idle:'待机', walk:'行走', run:'奔跑', attack:'普攻', skill:'战技', burst:'爆发'};
 let opened = null;
 
 function makePlinth(scene) {
@@ -127,6 +130,7 @@ export async function showModel(requested) {
   let renderer, canvas, avatar, modelRequest, observer, frame = 0, previous = 0, clock = 0;
   let id, index, height = 2.3, face = 1.92, motion = 'idle', yaw = .1, tilt = .04;
   let zoom = 0, targetZoom = 0, closed = false;
+  let previewAge=0, previewStep=0;
   const selection = {select};
   const pointers = new Map();
 
@@ -159,7 +163,7 @@ export async function showModel(requested) {
       if (closed || request.signal.aborted) {next.dispose();return;}
       avatar=next;
       scene.add(avatar.root);
-      clock=0;
+      clock=0;previewAge=0;previewStep=0;
       rootMetrics();
       if (avatar.source) {
         const link=document.createElement('a');
@@ -253,7 +257,24 @@ export async function showModel(requested) {
     previous=stamp;
     if (!reduced || motion!=='idle')clock+=dt;
     zoom += (targetZoom-zoom)*(1-Math.exp(-12*dt));
-    avatar.animate(motion,clock,1);
+    const combatMotion=motion==='attack'||motion==='skill'||motion==='burst';
+    avatar.setWeaponDrawn(combatMotion,reduced);
+    avatar.updateWeapon(dt);
+    if (!combatMotion) {
+      avatar.animate(motion,clock,1,motion==='run'?JOG_SPEED:WALK_SPEED);
+    } else {
+      const melee=usesMeleeWeapon(id);
+      const combo=motion==='attack'&&melee?previewStep%3:0;
+      const profile=attackProfile(motion,melee,combo,id);
+      const action={...profile,kind:motion,hero:id,element:byId(id).element,melee,combo,
+        serial:previewStep,progress:Math.min(1,previewAge/profile.duration)};
+      const active=previewAge<profile.duration;
+      avatar.animate(active?(motion==='attack'?'attack':'cast'):'idle',clock,1,0,0,active?action:null);
+      previewAge+=dt;
+      if(previewAge>=profile.duration+(melee&&motion==='attack'&&combo<2?.06:.45)){
+        previewAge=0;previewStep++;
+      }
+    }
     frameView();
     try { renderer.render(scene,camera); } catch(error) { fail(error);return; }
     if(!reduced || motion!=='idle' || Math.abs(targetZoom-zoom)>.001)requestDraw();
@@ -323,7 +344,7 @@ export async function showModel(requested) {
     if(!button)return;
     if(button.hasAttribute('data-close-model')){close();return;}
     if(button.dataset.shot) setZoom(button.dataset.shot==='portrait'?1:0);
-    if(button.dataset.motion){motion=button.dataset.motion;clock=0;buttonState(dialog,'motion',motion);requestDraw();}
+    if(button.dataset.motion){motion=button.dataset.motion;previewAge=0;previewStep=0;clock=0;buttonState(dialog,'motion',motion);requestDraw();}
     if(button.dataset.step)select(HEROES[(index+Number(button.dataset.step)+HEROES.length)%HEROES.length].id);
   },events);
   opened=selection;

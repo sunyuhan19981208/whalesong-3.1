@@ -101,6 +101,36 @@ export function slashShape() {
   });
 }
 
+export function thrustShape() {
+  return cached('thrust',mesh=>{
+    for(let i=0;i<4;i++) {
+      const a=i*Math.PI*.5+.41, side=[Math.cos(a),Math.sin(a)];
+      mesh.ribbon(20,t=>{
+        const r=(.18+.06*Math.sin(t*Math.PI))*(1-t);
+        const w=.090*Math.sin(Math.PI*t)**.7;
+        const x=side[0]*r, y=side[1]*r, z=t*2.25;
+        return [[x-side[1]*w,y+side[0]*w,z],[x+side[1]*w,y-side[0]*w,z+.03]];
+      },'#9eb3d1','#fffdf0');
+    }
+  });
+}
+
+export function cleaveShape() {
+  return cached('cleave',mesh=>{
+    const spread=83*Math.PI/180;
+    for(const [radius,width,ink] of [[1,.125,'#fffae2'],[.83,.040,'#ffb66a'],[.72,.015,'#ff805c']]){
+      mesh.ribbon(48,t=>{
+        const a=(2*t-1)*spread, pressure=Math.sin(Math.PI*t)**.67;
+        return [pointAt(radius-width*pressure,a,.018),pointAt(radius,a,.10*pressure)];
+      },ink,'#fff2cb');
+    }
+    for(let i=0;i<7;i++){
+      const a=spread*(i/3-1);
+      mesh.triangle(pointAt(.37+.045*(i%3),a-.014),pointAt(.92,a,.075),pointAt(.69,a+.040),'#ffc280');
+    }
+  });
+}
+
 // All projectiles point along local +Z. Faceted bodies retain a readable profile in flight.
 function spindle(mesh, rings, n, inks) {
   for (let k=0;k<n;k++) {
@@ -188,6 +218,55 @@ export function elementShape(element) {
   });
 }
 
+// Heroes who share an element still send a different silhouette downrange.
+export function spellShape(element,hero) {
+  if(!['claude','grok','kimi','minimax'].includes(hero))return elementShape(element);
+  const col=swatches[element]||swatches.neutral;
+  return cached('projectile-'+hero,mesh=>{
+    if(hero==='claude') {
+      for(const side of [-1,1]) {
+        mesh.ribbon(16,t=>{
+          const z=-.47+t*.98,y=.064*Math.sin(t*Math.PI*1.34);
+          return [[0,y-.07,z],[side*(.27+.07*t),y+.14+.08*t,z-.12]];
+        },col[2],col[1]);
+        leaf(mesh,[.20*side,.12,-.38],[.34*side,.29,-.92],.085,[1,0,0],col);
+      }
+    }else if(hero==='grok') {
+      for(const side of [-1,1]) {
+        // Burning blades crossed behind a hot point.
+        mesh.ribbon(20,t=>{
+          const z=-.68+1.41*t, x=side*(.38-.59*t);
+          const w=.14*Math.sin(Math.PI*t);
+          return [[x,.04,z],[x+side*w,.10*Math.sin(Math.PI*t),z-.10]];
+        },col[1],col[2]);
+      }
+      signedRibbon(mesh,.54,1.05,.24,.065,.30,col);
+    }else if(hero==='kimi') {
+      mesh.ribbon(36,t=>{
+        const a=Math.PI*(.09+1.82*t),r=.45, w=.16*Math.sin(Math.PI*t)**1.5;
+        return [[r*Math.cos(a),.06*Math.cos(a),(r*Math.sin(a))],
+          [(r-w)*Math.cos(a),.06*Math.cos(a),(r-w)*Math.sin(a)]];
+      },col[2],col[1]);
+      for(const padding of [0,.16]) {
+        const x=.34+padding,z=.11-padding*2;
+        mesh.triangle([x-.055,.05,z],[x,.10,z+.18],[x+.055,.05,z],col[2]);
+        mesh.triangle([x-.055,.05,z],[x,.06,z-.16],[x+.055,.05,z],col[1]);
+      }
+    }else {
+      // Sound waves perpendicular to travel, staggered like the ridges of a conch.
+      for(let i=0;i<4;i++) {
+        const r=.19+.073*i,z=.43-.27*i;
+        mesh.ribbon(32,t=>{
+          const a=TAU*t+.47*i;
+          return [[r*Math.cos(a),r*Math.sin(a),z],
+            [(r+.035)*Math.cos(a),(r+.035)*Math.sin(a),z-.035]];
+        },col[2],col[1]);
+      }
+      signedRibbon(mesh,1.38,.94,.20,.045,0,col);
+    }
+  });
+}
+
 export function dangerShape(x,base,z,radius,groundHeight) {
   const mesh=new BrushMesh();
   function surface(r,a,lift=0) {
@@ -203,4 +282,116 @@ export function dangerShape(x,base,z,radius,groundHeight) {
     mesh.ribbon(3,t=>[surface(radius-.25, a+.055+.17*t),surface(radius-.222, a+.055+.17*t)],'#ffa576');
   }
   return mesh.finish();
+}
+
+// Seals are drawn in the caster's local XY plane. A whole seal shares one draw call.
+export function castSeal(hero) {
+  return cached('seal-'+hero,mesh=>{
+    const edge='#fffdf0', mid='#d1e1ea', shade='#7797b1';
+    function stroke(sample,width,ink=mid,count=28) {
+      mesh.ribbon(count,t=>{
+        const [x,y]=sample(t), [ax,ay]=sample(Math.max(0,t-.004));
+        const [bx,by]=sample(Math.min(1,t+.004));
+        const dx=bx-ax,dy=by-ay;
+        const w=width*(.12+.88*Math.sin(Math.PI*t)**.65)/Math.max(.00001,Math.hypot(dx,dy));
+        return [[x-dy*w,y+dx*w,0],[x+dy*w,y-dx*w,.012]];
+      },ink,edge);
+    }
+    function line(x1,y1,x2,y2,w,ink) {
+      stroke(t=>[x1+(x2-x1)*t,y1+(y2-y1)*t],w,ink,8);
+    }
+    function arc(cx,cy,rx,ry,start,end,width,ink) {
+      stroke(t=>{
+        const a=start+(end-start)*t;
+        return [cx+rx*Math.cos(a),cy+ry*Math.sin(a)];
+      },width,ink,36);
+    }
+    function spark(x,y,r) {
+      for(const s of [-1,1]){
+        mesh.triangle([x-r*.24,y,0],[x,y+r*s,0],[x+r*.24,y,0],edge);
+        mesh.triangle([x,y-r*.16,0],[x+r*.72*s,y,0],[x,y+r*.16,0],mid);
+      }
+    }
+    switch(hero) {
+      case 'deepseek': // A breaking wave with a curled lip.
+        stroke(t=>[-1+1.57*t-.33*Math.sin(TAU*t),-.47+1.16*Math.sin(t*Math.PI*.91)**2],.09);
+        arc(.37,.33,.32,.31,.18,5.2,.047);
+        stroke(t=>[-1+1.96*t,-.45+.17*Math.sin(t*6.4)],.046,shade);
+        spark(.78,.67,.13);
+        break;
+      case 'claude': // Open pages, lifting off the spine.
+        for(const side of [-1,1]) {
+          stroke(t=>[side*t*.86,-.49+.40*t+.22*Math.sin(Math.PI*t)],.046);
+          line(side*.86,-.09,side*.75,.55,.036);
+          stroke(t=>[side*t*.75,.01+.54*t+.05*Math.sin(Math.PI*t)],.051);
+        }
+        stroke(t=>[.14*Math.sin(t*6),.13+t*.74],.090);
+        break;
+      case 'gpt': // Two serrated frost wings flare around the thrust.
+        for(const side of [-1,1]) {
+          for(let i=0;i<3;i++){
+            const x=.30+i*.16,y=-.43+i*.22;
+            mesh.triangle([side*.12,-.38,.02],[side*x,y,0],[side*(.74+i*.15),.03+i*.36,0],i===2?edge:mid);
+          }
+          line(side*.12,-.41,side*1.09,.76,.022);
+        }
+        spark(0,.11,.41);
+        break;
+      case 'gemini':
+        for(const s of [-1,1]) {
+          arc(s*.48,s*.14,.35,.32,-.48,Math.PI*1.66,.034);
+          spark(s*.48,s*.14,.32);
+        }
+        line(-.27,.06,-.02,.22,.040);line(-.02,.22,-.09,-.10,.044);line(-.09,-.10,.34,.10,.040);
+        break;
+      case 'qwen': // Lacquered ribs and the scalloped edge of a folding fan.
+        for(let i=0;i<=8;i++) {
+          const a=.13*Math.PI+i*.74*Math.PI/8;
+          line(0,-.56,1.05*Math.cos(a),-.56+1.05*Math.sin(a),.025);
+        }
+        arc(0,-.56,1.06,1.06,.13*Math.PI,.87*Math.PI,.076);
+        arc(0,-.56,.82,.82,.14*Math.PI,.86*Math.PI,.028);
+        break;
+      case 'grok':
+        for(const side of [-1,1]){
+          stroke(t=>[side*(1-1.72*t),.76-1.41*t+.20*Math.sin(Math.PI*t)],.105);
+          stroke(t=>[side*(.99-1.54*t),.48-1.22*t+.18*Math.sin(Math.PI*t)],.029,shade);
+        }
+        spark(.02,.10,.24);
+        break;
+      case 'glm':
+        stroke(t=>[-.55+1.10*t,-.65+1.39*t-.09*Math.sin(TAU*t)],.031);
+        for(let i=0;i<5;i++) {
+          const t=.18+i*.14,side=i%2?-1:1;
+          const x=-.55+1.1*t,y=-.65+1.39*t-.09*Math.sin(TAU*t);
+          stroke(s=>[x+s*side*.54,y+.30*s+.13*Math.sin(Math.PI*s)],.113,i%2?shade:mid);
+        }
+        break;
+      case 'kimi':
+        arc(.03,.13,.62,.67,.43*Math.PI,1.90*Math.PI,.096);
+        for(let i=0;i<3;i++) {
+          stroke(t=>[-.94+t*1.88,-.20+i*.12+.11*Math.sin(TAU*t)],.018);
+        }
+        spark(.50,.46,.25);spark(.77,.69,.10);
+        break;
+      case 'minimax': // The spiral opens at its rim like a sounding conch.
+        stroke(t=>{
+          const r=.08+.65*t,a=TAU*t*1.64;
+          return [-.04+r*Math.cos(a),.01+r*Math.sin(a)];
+        },.064);
+        for(let i=0;i<2;i++)arc(.07,.03,.83+i*.19,.77+i*.15,-.63,.69,.034);
+        break;
+      case 'doubao':
+        line(-.95,.68,-.24,.30,.058);line(-.79,.33,-.30,.12,.028);
+        for(let i=0;i<5;i++) {
+          const a=TAU*i/5,b=TAU*(i+1)/5;
+          const v=[.19+.40*Math.cos(a),-.07+.46*Math.sin(a),0];
+          const w=[.19+.40*Math.cos(b),-.07+.46*Math.sin(b),0];
+          mesh.triangle(v,w,[.28,.05,.16],[mid,shade,edge,shade,mid][i]);
+        }
+        spark(.79,-.30,.16);
+        break;
+      default: spark(0,0,.68);
+    }
+  });
 }

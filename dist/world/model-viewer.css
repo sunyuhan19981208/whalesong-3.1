@@ -65,6 +65,7 @@ dialog.whale-atelier {
 .atelier-options {display:grid;gap:17px;padding:clamp(17px,3.5vh,36px) 0 0}
 .atelier-group small {display:block;margin:0 0 6px;font:500 11px/1.5 sans-serif;color:#b8cace;letter-spacing:.16em}
 .atelier-group>div {display:flex;align-items:stretch;gap:2px}
+.atelier-group>div:has([data-motion]) {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .atelier-group button {flex:1;min-height:38px;white-space:nowrap;padding:5px 3px;border:1px solid #b5cbc237;background:#142c374d;font-size:13px}
 .atelier-group button:hover,.atelier-switch button:hover {border-color:#dfc79899}
 .atelier-group [aria-pressed=true] {color:#24363a;background:var(--brass);border-color:#e6cfa2}
@@ -82,7 +83,7 @@ dialog.whale-atelier {
   .atelier-model {font-size:9px}
   .atelier-name {display:inline;margin:1px 8px 0 0;font-size:23px}
   .atelier-title {display:inline;font-size:12px}
-  .atelier-options {grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:2fr 3fr;gap:12px;padding:0}
+  .atelier-options {grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:minmax(80px,2fr) 5fr;gap:12px;padding:0}
   .atelier-group small {font-size:10px;margin-bottom:3px}
   .atelier-group button {min-height:37px}
   .atelier-switch {grid-column:2;grid-row:1;margin:0;align-self:center;gap:7px}

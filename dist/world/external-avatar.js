@@ -1,4 +1,5 @@
 import * as T from './three.module.min.js';
+import {createCombatPose,createWeaponSocket} from './combat-pose.js';
 import {createActorStride} from './actor-stride.js';
 import {createStrideAccessories} from './stride-accessories.js';
 import {GLTFLoader} from './vendor/GLTFLoader.js';
@@ -103,10 +104,10 @@ function movementRig(bones) {
     const sign = Math.sign(dir.x) || (side === 'left' ? 1 : -1);
     restArm[side] = {sign,angle:Math.atan2(dir.y,Math.max(.01,Math.abs(dir.x)))};
   }
-  function turn(key,x=0,y=0,z=0) {
+  function turn(key,x=0,y=0,z=0,order='XYZ') {
     const joint = joints[key];
     if (!joint) return;
-    q.setFromEuler(euler.set(x,y,z,'XYZ'));
+    q.setFromEuler(euler.set(x,y,z,order));
     joint.bone.quaternion.copy(joint.rest).multiply(joint.inverse).multiply(q).multiply(joint.basis);
   }
   function restore() {
@@ -157,7 +158,39 @@ function movementRig(bones) {
       turn(side+'LowerLeg',climb ? .65+.39*wave : jump ? .72 : glide ? .24 : Math.max(0,wave)*gait*.98);
     }
   }
-  return {restore,pose,turn,restArm};
+  const hipSpace=new T.Matrix3();
+  if(bones.hips)hipSpace.setFromMatrix4(bones.hips.parent.matrixWorld).invert();
+  const translation=new T.Vector3();
+  function combatPose(p) {
+    const [pitch,twist,bank]=p,crouch=p[15],shift=p[16];
+    if(bones.hips){
+      translation.set(-.045*shift,-.095*crouch,0).applyMatrix3(hipSpace);
+      bones.hips.position.copy(defaultPose.get(bones.hips).p).add(translation);
+    }
+    turn('hips',pitch*.25,twist*.30,bank*.28);
+    turn('spine',pitch*.40,twist*.39,bank*.40);
+    turn('chest',pitch*.35,twist*.31,bank*.32);
+    turn('neck',-pitch*.26,-twist*.26,-bank*.32);
+    turn('head',-pitch*.32,-twist*.33,-bank*.36);
+    for(const side of ['right','left']){
+      const lead=side==='right',k=lead?3:9,sign=restArm[side]?.sign??(lead?-1:1);
+      const restAngle=restArm[side]?.angle??-Math.PI/2;
+      const spread=sign*(p[k+2]-Math.PI/2-restAngle);
+      // Share the reach across the collarbone and shoulder to protect the
+      // weighted sleeve seam on the converted theatre rigs.
+      turn(side+'Shoulder',p[k]*.12,p[k+1]*.14,sign*p[k+2]*.13,'YXZ');
+      turn(side+'UpperArm',p[k]*.88,p[k+1]*.86,spread-sign*p[k+2]*.13,'YXZ');
+      turn(side+'LowerArm',p[k+3]*.90);
+      turn(side+'Hand',p[k+4],p[k+5],sign*.07,'YXZ');
+      const bend=.13+crouch*(lead?.74:.88);
+      const brace=(lead?-.12:.12)+shift*.069;
+      turn(side+'UpperLeg',brace-bend*.52,0,sign*.065);
+      turn(side+'LowerLeg',bend);
+      turn(side+'Foot',-brace-bend*.48,0,-sign*.055);
+      turn(side+'Skirt',brace*.46-bend*.17,-twist*.07,sign*.04);
+    }
+  }
+  return {restore,pose,turn,restArm,combatPose};
 }
 
 function facialMovement(scene) {
@@ -202,22 +235,40 @@ function animateActor(scene,model,bones,clips) {
   const movingBones = [...new Set(Object.values(bones).filter(Boolean))];
   const transitionPose = movingBones.map(() => new T.Quaternion());
   const transitionPosition=movingBones.map(()=>new T.Vector3());
+  // The mixer can skip writing a track whose sampled value has not changed.
+  // Save its raw output whenever IK or a display crossfade will overwrite it.
+  const mixerPose=movingBones.map(()=>new T.Quaternion());
+  const mixerPosition=movingBones.map(()=>new T.Vector3());
+  let mixerOverlaid=false;
+  function restoreMixerPose(){
+    if(!mixerOverlaid)return;
+    movingBones.forEach((bone,i)=>{
+      bone.quaternion.copy(mixerPose[i]);bone.position.copy(mixerPosition[i]);
+    });
+    mixerOverlaid=false;
+  }
+  const sampleCombat=createCombatPose();
+  let lastAction;
   let current = null, previousMode = null, lastTime = NaN, elapsed = 0, blendAge = 1;
   const modelY = model.position.y;
-  function animate(mode='idle',time=0,speed=1,worldSpeed,slope) {
+  function animate(mode='idle',time=0,speed=1,worldSpeed,slope,action) {
     const isSeek = !Number.isFinite(lastTime) || time < lastTime || time-lastTime > .3;
     const dt = isSeek ? 0 : time-lastTime;
     lastTime = time;
     const travel=!!stride && (mode==='walk'||mode==='run');
     const wasTravel=!!stride && (previousMode==='walk'||previousMode==='run');
-    if (previousMode !== mode || isSeek) {
-      const next = actions[mode];
+    const sameStride=travel&&wasTravel&&!current&&!actions[mode];
+    if ((previousMode!==mode&&!sameStride)||isSeek||action?.serial!==lastAction) {
+      if(action)stride?.beginBrace();
+      lastAction=action?.serial;
+      const next = action?null:actions[mode];
       elapsed = 0;
       blendAge = previousMode && !isSeek && (travel!==wasTravel || !(next && current) && !travel) ? 0 : 1;
       if(stride && (!travel || isSeek))stride.reset(isSeek);
       if (!blendAge) movingBones.forEach((bone,i) => {
         transitionPose[i].copy(bone.quaternion);transitionPosition[i].copy(bone.position);
       });
+      restoreMixerPose();
       if (next && current && next !== current && !isSeek) {
         next.reset().setEffectiveWeight(1).play();
         current.crossFadeTo(next,.13,false);
@@ -227,27 +278,43 @@ function animateActor(scene,model,bones,clips) {
         next?.reset().setEffectiveWeight(1).play();
       }
       current = next;
-      previousMode = mode;
     }
+    previousMode=mode;
     elapsed += dt;
+    const blendDuration=action?.065:.14;
     if (current) {
+      restoreMixerPose();
       current.timeScale = mode==='walk' || mode==='run' ? .78 + .22*bound(speed || 1,0,1) : 1;
       mixer.update(dt);
+      if(travel||blendAge<blendDuration){
+        movingBones.forEach((bone,i)=>{
+          mixerPose[i].copy(bone.quaternion);mixerPosition[i].copy(bone.position);
+        });
+        mixerOverlaid=true;
+      }
     } else {
+      // Procedural motions animate a subset of joints. Always start in bind
+      // pose so a previous blended hip height or ankle roll cannot accumulate.
+      rig.restore();
       rig.pose(mode,elapsed,speed);
+      if(action){
+        const p=sampleCombat(action);
+        rig.combatPose(p);
+        stride?.brace(p,action,slope);
+      }
     }
     const gait=travel?stride.step(mode,dt,speed,worldSpeed,slope):null;
-    if (blendAge < .14) {
+    if (blendAge < blendDuration) {
       // On an input edge a single long display frame may span most of the
       // entire transition. Show the starting pose before finishing the blend.
       blendAge += blendAge===0 && stride ? Math.min(dt,.022) : dt;
-      const u = bound(blendAge/.14,0,1);
+      const u = bound(blendAge/blendDuration,0,1);
       const from = 1-u*u*(3-2*u);
       movingBones.forEach((bone,i) => {
         bone.quaternion.slerp(transitionPose[i],from);bone.position.lerp(transitionPosition[i],from);
       });
     }
-    accessories(mode,gait?.phase??0,gait?.intensity??0,dt,isSeek);
+    accessories(mode,gait?.phase??0,gait?.intensity??0,dt,isSeek,gait?.jog??0);
     animateFace(mode,time);
     model.position.y = modelY + (!current && mode==='idle' ? .008*Math.sin(elapsed*1.8) : 0);
   }
@@ -294,11 +361,12 @@ export async function loadExternalAvatar({buffer,url,signal}) {
     root.updateMatrixWorld(true);
     const head = bones.head?.getWorldPosition(new T.Vector3()).y;
     const faceHeight = Number.isFinite(head) ? head + (actorHeight-head)*.38 : actorHeight*.83;
+    const weaponSocket=createWeaponSocket(bones.rightHand);
     animation = animateActor(scene,model,bones,gltf.animations);
     animation.animate('idle',0,1);
     const hasBodyRig = Boolean(bones.hips && bones.leftUpperLeg && bones.rightUpperLeg);
     let released = false;
-    return {root, faceHeight, hasBodyRig, animate:animation.animate,
+    return {root, faceHeight, hasBodyRig, weaponSocket, animate:animation.animate,
       dispose() {
         if (released) return;
         released = true;

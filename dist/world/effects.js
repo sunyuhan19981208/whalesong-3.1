@@ -1,5 +1,5 @@
 import * as T from './three.module.min.js';
-import {dangerShape, elementShape, rippleShape, slashShape} from './element-shapes.js';
+import {castSeal, cleaveShape, dangerShape, rippleShape, slashShape, spellShape, thrustShape} from './element-shapes.js';
 
 const TAU=Math.PI*2;
 const clamp=T.MathUtils.clamp;
@@ -88,13 +88,25 @@ export function createEffects(scene,{reduced=()=>false,constrained=()=>false,gro
   }
 
   function strike(x,y,z,yaw,color,combo=0) {
+    const quiet=reduced();
+    if(combo===3) {
+      const thrust=new T.Mesh(thrustShape(),ink(color,true));
+      thrust.rotation.y=yaw;
+      add(thrust,quiet?.18:.26,t=>{
+        const extension=easeOut(t), push=quiet?.30:.04+.65*extension;
+        thrust.position.set(x+push*Math.sin(yaw),y+1.20,z+push*Math.cos(yaw));
+        thrust.scale.set(1,1,.64+.48*extension);
+        thrust.material.opacity=(quiet?.73:1)*(1-smooth(t));
+      });
+      return;
+    }
     const mesh=new T.Mesh(slash,ink(color,true));
-    const hand=combo%2?1:-1;
+    const hand=combo===2?-1:1;
     mesh.position.set(x,y+1.06,z);
     mesh.rotation.order='YXZ';
-    mesh.rotation.x=hand*.43;
-    mesh.rotation.z=hand*.30;
-    const quiet=reduced(),radius=combo%3===0?2.2:1.82;
+    mesh.rotation.x=-.18;
+    mesh.rotation.z=-.51;
+    const radius=combo===2?1.92:1.82;
     add(mesh,quiet?.24:.34,t=>{
       const travel=easeOut(t);
       mesh.rotation.y=yaw+hand*(-.84+1.52*travel);
@@ -104,9 +116,88 @@ export function createEffects(scene,{reduced=()=>false,constrained=()=>false,gro
     });
   }
 
-  function shot(x,y,z,tx,ty,tz,color,element='',isSkill=false) {
+  function cast(x,y,z,yaw,hero,color,burst=false) {
+    const quiet=reduced(), seal=new T.Mesh(castSeal(hero),ink(color,true));
+    const size=burst?1.85:1.14, distance=burst?.28:.80;
+    seal.rotation.y=yaw;
+    seal.renderOrder=2;
+    add(seal,burst?.63:.40,t=>{
+      const open=easeOut(Math.min(1,t/.55));
+      const forward=distance+(quiet?0:.38*t*t);
+      seal.position.set(x+Math.sin(yaw)*forward,y+(burst?2.04:1.51)+open*.20,z+Math.cos(yaw)*forward);
+      const scale=size*(quiet?1:.40+.60*open+.09*t);
+      seal.scale.set(scale,scale*(quiet?1:.68+.32*open),scale);
+      seal.material.opacity=(quiet?.75:1)*(1-smooth(clamp((t-.47)/.53,0,1)));
+    });
+  }
+
+  function impact(x,y,z,yaw,color,{heavy=false,magic=false,element='',sound=true}={}) {
+    const quiet=reduced(), n=quiet?5:constrained()?8:heavy?17:12;
+    const sparks=new T.InstancedMesh(glint,ink(0xffffff),n);
+    sparks.position.set(x,y,z);
+    sparks.rotation.y=yaw;
+    sparks.frustumCulled=false;
+    const base=new T.Color(color), rays=[];
+    for(let i=0;i<n;i++) {
+      const a=TAU*(i+.21*Math.sin(3.1*i))/n;
+      const direction=new T.Vector3(Math.cos(a),Math.sin(a)*.83,.18+.65*Math.sin(i*2.64+.4)).normalize();
+      rays.push({dir:direction,travel:.52+.62*((i*17)%11)/10,wide:i%3===0?1.4:1});
+      sparks.setColorAt(i,tint.copy(base).lerp(white,i%3===0?.94:.29));
+    }
+    const up=new T.Vector3(0,1,0);
+    add(sparks,heavy?.35:.26,t=>{
+      const motion=easeOut(t), reach=(heavy?1.34:1)*(quiet?.45:1);
+      for(let i=0;i<n;i++) {
+        const ray=rays[i];
+        dummy.position.copy(ray.dir).multiplyScalar((.06+ray.travel*motion)*reach);
+        dummy.quaternion.setFromUnitVectors(up,ray.dir);
+        const width=(heavy?.084:.057)*ray.wide*(1-.88*t);
+        dummy.scale.set(width,(.26+.24*ray.travel)*(1-motion*.81)*reach,width*.75);
+        dummy.updateMatrix();sparks.setMatrixAt(i,dummy.matrix);
+      }
+      sparks.instanceMatrix.needsUpdate=true;
+      sparks.material.opacity=1-smooth(clamp((t-.26)/.74,0,1));
+    });
+    if(sound)globalThis.playCombatImpact?.(heavy,magic,element);
+  }
+
+  function skillRelease(x,y,z,yaw,hero,color,range,duration) {
+    const quiet=reduced();
+    if(hero==='grok') {
+      const fan=new T.Mesh(cleaveShape(),ink(color,true));
+      fan.position.set(x,y+.73,z);fan.rotation.y=yaw;
+      add(fan,quiet?.20:.31,t=>{
+        fan.scale.set(range,1,range);
+        fan.material.opacity=(quiet?.70:1)*(1-smooth(t));
+      });
+      return;
+    }
+    const lifetime=duration+.15;
+    if(hero==='minimax') {
+      const pulse=new T.Mesh(ring,ink(color,true));
+      add(pulse,lifetime,t=>{
+        const age=t*lifetime,progress=Math.min(1,age/duration);
+        pulse.position.set(x,y+.56+.24*Math.sin(progress*Math.PI),z);
+        pulse.scale.setScalar(Math.max(.01,range*progress));
+        pulse.material.opacity=(quiet?.65:.96)*(1-smooth(clamp((age-duration)/.15,0,1)));
+      });
+      return;
+    }
+    if(hero==='gpt') {
+      const spear=new T.Mesh(thrustShape(),ink(color,true)), dx=Math.sin(yaw),dz=Math.cos(yaw);
+      spear.rotation.y=yaw;
+      add(spear,lifetime,t=>{
+        const age=t*lifetime,tip=range*Math.min(1,age/duration),length=Math.min(tip,quiet?1.9:3.8);
+        spear.position.set(x+dx*(tip-length),y+1.14,z+dz*(tip-length));
+        spear.scale.set(quiet?1.45:2.0,1.5,Math.max(.001,length/2.25));
+        spear.material.opacity=(quiet?.75:1)*(1-smooth(clamp((age-duration)/.15,0,1)));
+      });
+    }
+  }
+
+  function shot(x,y,z,tx,ty,tz,color,element='',isSkill=false,hero='') {
     const quiet=reduced(), rich=!quiet&&!constrained();
-    const root=new T.Group(), body=new T.Mesh(elementShape(element),ink(0xffffff,true));
+    const root=new T.Group(), body=new T.Mesh(spellShape(element,hero),ink(0xffffff,true));
     const start=new T.Vector3(x,y,z),end=new T.Vector3(tx,ty,tz), aim=new T.Vector3();
     const distance=start.distanceTo(end);
     root.add(body);
@@ -145,16 +236,15 @@ export function createEffects(scene,{reduced=()=>false,constrained=()=>false,gro
         wake.instanceMatrix.needsUpdate=true;
         wake.material.opacity=.76*(1-.45*t);
       }
-    },()=>{
-      stars(tx,ty,tz,color,isSkill?12:5,isSkill?1.05:.60);
     });
+    return duration;
   }
 
-  function burst(x,y,z,color,element,radius=11) {
+  function burst(x,y,z,color,element,radius=11,hero='') {
     const quiet=reduced(), lean=quiet||constrained();
     wave(x,y,z,color,radius,quiet?.55:.82);
     // An elemental crest crests into orbit, leaving the centre free for the player silhouette.
-    const n=lean?3:6, marks=new T.InstancedMesh(elementShape(element),ink(0xffffff,true),n);
+    const n=lean?3:6, marks=new T.InstancedMesh(spellShape(element,hero),ink(0xffffff,true),n);
     marks.position.set(x,y,z);marks.frustumCulled=false;
     add(marks,quiet?.58:.94,t=>{
       const open=easeOut(t), outward=(.12+.62*open)*radius;
@@ -184,14 +274,21 @@ export function createEffects(scene,{reduced=()=>false,constrained=()=>false,gro
     },null,progress);
   }
 
-  function label(x,y,z,word,color) {
+  function label(x,y,z,word,color,{tag='',heavy=false}={}) {
     if(!fly)return;
     const limit=constrained()?9:18;
     if(labels.length>=limit)labels.shift().el.remove();
     const el=document.createElement('span');
-    el.className='damage';el.style.color=color;el.textContent=word;fly.appendChild(el);
-    const near=labels.filter(f=>Math.abs(f.x-x)+Math.abs(f.z-z)<1.5&&f.age<.3).length;
-    labels.push({el,x,y,z,age:0,drift:near?(near%2?1:-1)*Math.min(near,3)*9:0});
+    el.className=heavy?'damage damage-heavy':'damage';
+    el.style.color=color;
+    if(tag) {
+      const caption=document.createElement('small');
+      caption.textContent=tag;el.appendChild(caption);
+    }
+    el.appendChild(document.createTextNode(word));fly.appendChild(el);
+    const near=labels.filter(f=>Math.abs(f.x-x)+Math.abs(f.z-z)<1.8&&f.age<.48).length;
+    const lane=near?(near%2?1:-1)*Math.ceil(near/2):0;
+    labels.push({el,x,y,z,age:0,lane,life:heavy||tag?1.05:.84});
   }
 
   function advance(dt,camera,width,height) {
@@ -206,14 +303,16 @@ export function createEffects(scene,{reduced=()=>false,constrained=()=>false,gro
     }
     for(let i=labels.length-1;i>=0;i--) {
       const f=labels[i];f.age+=dt;
-      if(f.age>=.88){f.el.remove();labels.splice(i,1);continue}
-      const t=f.age/.88,motion=easeOut(t);
-      projection.set(f.x,f.y+motion*.95,f.z).project(camera);
+      if(f.age>=f.life){f.el.remove();labels.splice(i,1);continue}
+      const t=f.age/f.life,motion=easeOut(t),quiet=reduced();
+      projection.set(f.x,f.y+motion*(quiet?.20:.73),f.z).project(camera);
       f.el.hidden=Math.abs(projection.z)>1;
-      f.el.style.left=((projection.x*.5+.5)*width+motion*f.drift)+'px';
-      f.el.style.top=((.5-projection.y*.5)*height)+'px';
+      f.el.style.left=((projection.x*.5+.5)*width+(17+motion*7)*f.lane)+'px';
+      f.el.style.top=((.5-projection.y*.5)*height-10*Math.abs(f.lane))+'px';
+      const size=quiet?1:1+.23*Math.exp(-17*t)*Math.sin(21*t+.7);
+      f.el.style.transform='translate(-50%,-50%) scale('+size+')';
       f.el.style.opacity=String(1-smooth(clamp((t-.61)/.39,0,1)));
     }
   }
-  return {wave,stars,shot,strike,burst,warning,label,advance};
+  return {wave,stars,cast,skillRelease,impact,shot,strike,burst,warning,label,advance};
 }

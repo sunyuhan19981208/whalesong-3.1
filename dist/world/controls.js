@@ -8,7 +8,7 @@ export function createControls(handlers){
   return rotated?{x:e.clientY,y:window.innerWidth-e.clientX}:{x:e.clientX,y:e.clientY};
  }
  function reset(){down.clear();presses.clear();lookers.clear();sx=sy=0;joyId=null;pinchDistance=0;joy.querySelector('b').style.transform='';document.querySelectorAll('.world-actions .held').forEach(b=>b.classList.remove('held'))}
- const codes={KeyW:'up',KeyS:'down',KeyA:'left',KeyD:'right',ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',KeyJ:'attack',KeyE:'skill',KeyQ:'burst',KeyF:'interact',Space:'jump',ShiftLeft:'dash',ShiftRight:'dash',KeyM:'map',KeyC:'party',Escape:'pause'};
+ const codes={KeyW:'up',KeyS:'down',KeyA:'left',KeyD:'right',ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',KeyJ:'attack',KeyE:'skill',KeyQ:'burst',KeyF:'interact',Space:'jump',KeyM:'map',KeyC:'party',Escape:'pause'};
  window.addEventListener('keydown',e=>{
   if(!handlers.visible()||document.querySelector('dialog[open]')||e.metaKey||e.ctrlKey||e.altKey)return;
   const a=codes[e.code];if(!a&&!/^Digit[1-4]$/.test(e.code))return;

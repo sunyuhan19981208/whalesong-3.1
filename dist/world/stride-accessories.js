@@ -21,17 +21,17 @@ export function createStrideAccessories(scene,clips) {
   const euler=new Euler(),rock=new Quaternion();
   let active=false,releaseAge=0,lastPhase=0,lastWeight=0,lastRate=1;
   const releaseDuration=.21;
-  return (mode,cycles,intensity=1,dt=0,seek=false)=>{
+  return (mode,cycles,intensity=1,dt=0,seek=false,jog=0)=>{
     const walking=mode==='walk'||mode==='run';
     let phase,weight;
     if(walking&&!seek&&intensity>0&&Number.isFinite(cycles)){
       phase=cycles*2*Math.PI;
-      weight=Math.min(1,intensity)*(mode==='run'?1.23:1);
+      weight=Math.min(1,intensity)*(1+.23*jog);
       if(active&&releaseAge===0&&dt>0){
         const delta=phase-lastPhase;
         const step=Math.atan2(Math.sin(delta),Math.cos(delta));
         if(step>0)lastRate=Math.min(2.8,step/(2*Math.PI*dt));
-      }else lastRate=mode==='run'?1.6:1;
+      }else lastRate=1+.6*jog;
       active=true;releaseAge=0;lastPhase=phase;lastWeight=weight;
     }else{
       releaseAge+=Math.max(0,dt);
